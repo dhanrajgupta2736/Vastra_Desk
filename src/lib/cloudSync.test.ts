@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   buildMobilePairingUrl,
   detectDevicePlatform,
+  formatErrorMessage,
   formatRelativeSyncTime,
   hashShopPin,
   isDeviceRecentlyActive,
@@ -125,5 +126,17 @@ describe('24/7 Cloud Sync & Desktop-to-Mobile Pairing', () => {
     expect(MIGRATION_003_AUTH_RLS_SQL).toContain('ENABLE ROW LEVEL SECURITY');
     expect(MIGRATION_003_AUTH_RLS_SQL).toContain('TO authenticated');
     expect(MIGRATION_003_AUTH_RLS_SQL).toContain('create_sale_tx(JSONB) TO authenticated');
+  });
+
+  it('extracts readable error messages from Supabase PostgREST objects and Error instances', () => {
+    expect(formatErrorMessage(new Error('Network down'))).toBe('Network down');
+    expect(
+      formatErrorMessage({
+        message: 'permission denied for table shop_settings',
+        code: '42501',
+        hint: 'Run migration 003',
+      })
+    ).toBe('permission denied for table shop_settings · [42501] · Run migration 003');
+    expect(formatErrorMessage(null, 'Failed to load data')).toBe('Failed to load data');
   });
 });

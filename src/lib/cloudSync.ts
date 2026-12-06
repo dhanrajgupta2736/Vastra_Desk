@@ -31,6 +31,28 @@ export interface CredentialValidationResult {
   error?: string;
 }
 
+export function formatErrorMessage(err: unknown, fallback = 'Operation failed'): string {
+  if (err instanceof Error && err.message) {
+    return err.message;
+  }
+  if (typeof err === 'string' && err.trim()) {
+    return err.trim();
+  }
+  if (err && typeof err === 'object') {
+    const obj = err as Record<string, unknown>;
+    const msg = typeof obj.message === 'string' ? obj.message.trim() : '';
+    const code = typeof obj.code === 'string' ? obj.code.trim() : '';
+    const hint = typeof obj.hint === 'string' ? obj.hint.trim() : '';
+    const details = typeof obj.details === 'string' ? obj.details.trim() : '';
+    const extra = hint || details;
+    const parts = [msg, code ? `[${code}]` : '', extra && extra !== msg ? extra : ''].filter(Boolean);
+    if (parts.length > 0) {
+      return parts.join(' · ');
+    }
+  }
+  return fallback;
+}
+
 export function validateSupabaseCredentials(
   rawUrl: string,
   rawKey: string

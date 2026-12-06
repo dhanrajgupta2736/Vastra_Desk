@@ -44,17 +44,28 @@ export interface SupabaseConfig {
   anonKey: string;
 }
 
+function cleanCfgValue(raw: string): string {
+  return raw.trim().replace(/^['"]+|['"]+$/g, '').trim();
+}
+
 export function getSavedSupabaseConfig(): SupabaseConfig | null {
   const envUrl = import.meta.env.VITE_SUPABASE_URL as string | undefined;
   const envKey = import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined;
   if (envUrl && envKey) {
-    return { url: envUrl.trim(), anonKey: envKey.trim() };
+    const url = cleanCfgValue(envUrl).replace(/\/+$/, '');
+    const anonKey = cleanCfgValue(envKey);
+    if (url && anonKey) return { url, anonKey };
   }
   try {
     const raw = localStorage.getItem(SUPABASE_CONFIG_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as SupabaseConfig;
-    if (parsed.url && parsed.anonKey) return parsed;
+    if (parsed.url && parsed.anonKey) {
+      return {
+        url: cleanCfgValue(parsed.url).replace(/\/+$/, ''),
+        anonKey: cleanCfgValue(parsed.anonKey),
+      };
+    }
   } catch {
     // ignore invalid local config
   }
@@ -64,13 +75,16 @@ export function getSavedSupabaseConfig(): SupabaseConfig | null {
 export function saveSupabaseConfig(cfg: SupabaseConfig | null): void {
   cachedClient = null;
   cachedClientKey = '';
-  if (!cfg || !cfg.url.trim() || !cfg.anonKey.trim()) {
+  if (!cfg || !cleanCfgValue(cfg.url) || !cleanCfgValue(cfg.anonKey)) {
     localStorage.removeItem(SUPABASE_CONFIG_KEY);
     return;
   }
   localStorage.setItem(
     SUPABASE_CONFIG_KEY,
-    JSON.stringify({ url: cfg.url.trim().replace(/\/+$/, ''), anonKey: cfg.anonKey.trim() })
+    JSON.stringify({
+      url: cleanCfgValue(cfg.url).replace(/\/+$/, ''),
+      anonKey: cleanCfgValue(cfg.anonKey),
+    })
   );
 }
 
@@ -79,18 +93,22 @@ let cachedClient: SupabaseClient | null = null;
 
 function getSupabaseClient(): SupabaseClient | null {
   const cfg = getSavedSupabaseConfig();
-  if (!cfg) return null;
+  if (!cfg || !/^https?:\/\//i.test(cfg.url)) return null;
   const key = `${cfg.url}|${cfg.anonKey}`;
   if (cachedClient && cachedClientKey === key) return cachedClient;
-  cachedClient = createClient(cfg.url, cfg.anonKey, {
-    realtime: {
-      params: {
-        eventsPerSecond: 10,
+  try {
+    cachedClient = createClient(cfg.url, cfg.anonKey, {
+      realtime: {
+        params: {
+          eventsPerSecond: 10,
+        },
       },
-    },
-  });
-  cachedClientKey = key;
-  return cachedClient;
+    });
+    cachedClientKey = key;
+    return cachedClient;
+  } catch {
+    return null;
+  }
 }
 
 export function getActiveSupabaseClient(): SupabaseClient | null {
@@ -424,7 +442,7 @@ async function loadSnapshotFromSupabase(sb: SupabaseClient): Promise<AppDataSnap
     paymentsData,
     tagRes,
   ] = await Promise.all([
-    sb.from('shop_settings').select('*').eq('id', 1).single(),
+    sb.from('shop_settings').select('*').eq('id', 1).maybeSingle(),
     sb.from('cash_accounts').select('*').order('name'),
     sb.from('items').select('*').order('name'),
     sb.from('parties').select('*').order('name'),
@@ -443,6 +461,10 @@ async function loadSnapshotFromSupabase(sb: SupabaseClient): Promise<AppDataSnap
   ]);
 
   if (settingsRes.error) throw settingsRes.error;
+  if (acctRes.error) throw acctRes.error;
+  if (itemsRes.error) throw itemsRes.error;
+  if (partiesRes.error) throw partiesRes.error;
+  if (tagRes.error) throw tagRes.error;
 
   const saleItemsBySale = new Map<string, SaleLineInput[]>();
   for (const row of saleItemsData) {
@@ -486,35 +508,42 @@ async function loadSnapshotFromSupabase(sb: SupabaseClient): Promise<AppDataSnap
 
   const s = settingsRes.data;
   const defaults = createDefaultSnapshot().settings;
-  const rawCal = (s.label_calibration ?? {}) as Record<string, unknown>;
+  if (!s) {
+    await sb
+      .from('shop_settings')
+      .upsert({ id: 1, shop_name: defaults.shopName }, { onConflict: 'id' });
+  }
+  const rawCal = ((s?.label_calibration ?? {}) as Record<string, unknown>);
   const { __receiptConfig, ...cleanCal } = rawCal;
   return {
-    settings: {
-      id: s.id,
-      shopName: s.shop_name,
-      shopPhone: s.shop_phone || defaults.shopPhone,
-      shopAddress: s.shop_address || defaults.shopAddress,
-      receiptFooter: s.receipt_footer,
-      nextInvoiceNo: s.next_invoice_no,
-      nextPurchaseNo: s.next_purchase_no,
-      printerName: s.printer_name,
-      printMode: s.print_mode,
-      labelCalibration: {
-        ...defaults.labelCalibration,
-        ...(cleanCal as Partial<ShopSettings['labelCalibration']>),
-      },
-      receiptConfig: {
-        ...defaults.receiptConfig!,
-        ...((__receiptConfig as Partial<NonNullable<ShopSettings['receiptConfig']>>) ?? {}),
-      },
-      whatsappAutoSend: Boolean(s.whatsapp_auto_send),
-      waProvider: (s.wa_provider as 'QR_PACED' | 'CLOUD_API') || 'QR_PACED',
-      waCloudPhoneNumberId: s.wa_cloud_phone_number_id ?? '',
-      waCloudAccessToken: s.wa_cloud_access_token ?? '',
-      waCloudTemplateName: s.wa_cloud_template_name ?? 'vastradesk_bill_receipt',
-      enableGst: s.enable_gst,
-      enableLoyalty: s.enable_loyalty,
-    },
+    settings: s
+      ? {
+          id: s.id,
+          shopName: s.shop_name,
+          shopPhone: s.shop_phone || defaults.shopPhone,
+          shopAddress: s.shop_address || defaults.shopAddress,
+          receiptFooter: s.receipt_footer,
+          nextInvoiceNo: s.next_invoice_no,
+          nextPurchaseNo: s.next_purchase_no,
+          printerName: s.printer_name,
+          printMode: s.print_mode,
+          labelCalibration: {
+            ...defaults.labelCalibration,
+            ...(cleanCal as Partial<ShopSettings['labelCalibration']>),
+          },
+          receiptConfig: {
+            ...defaults.receiptConfig!,
+            ...((__receiptConfig as Partial<NonNullable<ShopSettings['receiptConfig']>>) ?? {}),
+          },
+          whatsappAutoSend: Boolean(s.whatsapp_auto_send),
+          waProvider: (s.wa_provider as 'QR_PACED' | 'CLOUD_API') || 'QR_PACED',
+          waCloudPhoneNumberId: s.wa_cloud_phone_number_id ?? '',
+          waCloudAccessToken: s.wa_cloud_access_token ?? '',
+          waCloudTemplateName: s.wa_cloud_template_name ?? 'vastradesk_bill_receipt',
+          enableGst: s.enable_gst,
+          enableLoyalty: s.enable_loyalty,
+        }
+      : defaults,
     cashAccounts: (acctRes.data ?? []).map((a) => ({
       id: a.id,
       name: a.name,

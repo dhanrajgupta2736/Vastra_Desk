@@ -44,12 +44,14 @@ import {
   removeTagQueueEntry,
   saveSettings,
   saveSupabaseConfig,
+  signOutSupabase,
   updateSale,
   updateTagQueueQty,
   upsertItem,
   upsertParty,
 } from './lib/db';
 import {
+  formatErrorMessage,
   getLastSyncedAt,
   getOrCreateLocalDeviceIdentity,
   getSavedShopPinHash,
@@ -173,7 +175,7 @@ export function App() {
         devices: devRes.devices,
       }));
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Failed to load data';
+      const msg = formatErrorMessage(err, 'Failed to load data');
       setLoadError(msg);
       setSyncState((prev) => ({
         ...prev,
@@ -330,7 +332,7 @@ export function App() {
           shopName={data?.settings.shopName || 'VastraDesk Apparel'}
           onAuthenticated={async () => {
             setCloudAuthenticated(true);
-            setCloudConfigEpoch((e) => e + 1);
+            setCloudAuthChecked(true);
             await refresh();
           }}
           onSwitchToLocal={async () => {
@@ -358,12 +360,62 @@ export function App() {
   }
 
   if (loading || !data) {
+    const inCloud = getStorageMode() === 'SUPABASE';
+    const hasEnvConfig = Boolean(
+      import.meta.env.VITE_SUPABASE_URL && import.meta.env.VITE_SUPABASE_ANON_KEY
+    );
     return (
       <div className="h-screen flex items-center justify-center bg-[#f3f5f8] p-4">
-        <div className="bg-white rounded-lg border border-[#dde3ec] p-6 max-w-sm w-full text-center space-y-2">
-          <div className="text-sm font-bold text-slate-900">Loading VastraDesk POS...</div>
+        <div className="bg-white rounded-lg border border-[#dde3ec] p-6 max-w-md w-full text-center space-y-3 shadow-sm">
+          <div className="text-sm font-bold text-slate-900">
+            {loadError ? 'Could not load VastraDesk POS Cloud Data' : 'Loading VastraDesk POS...'}
+          </div>
           {loadError && (
-            <div className="text-xs text-rose-600 font-medium">{loadError}</div>
+            <>
+              <div className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-md p-3 font-medium break-words text-left">
+                {loadError}
+              </div>
+              <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLoading(true);
+                    void refresh();
+                  }}
+                  className="px-3.5 py-2 rounded-md bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold cursor-pointer"
+                >
+                  Retry Load
+                </button>
+                {inCloud && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void signOutSupabase().then(() => {
+                        setCloudAuthenticated(false);
+                        setLoadError(null);
+                      });
+                    }}
+                    className="px-3.5 py-2 rounded-md border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer"
+                  >
+                    Sign Out
+                  </button>
+                )}
+                {inCloud && !hasEnvConfig && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      saveSupabaseConfig(null);
+                      setLoadError(null);
+                      setCloudConfigEpoch((e) => e + 1);
+                      void refresh();
+                    }}
+                    className="px-3.5 py-2 rounded-md border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer"
+                  >
+                    Switch to Local Mode
+                  </button>
+                )}
+              </div>
+            </>
           )}
         </div>
       </div>
