@@ -433,38 +433,37 @@ async function loadSnapshotFromSupabase(sb: SupabaseClient): Promise<AppDataSnap
   const [
     settingsRes,
     acctRes,
-    itemsRes,
-    partiesRes,
+    itemsData,
+    partiesData,
     salesData,
     saleItemsData,
     purchasesData,
     purchaseItemsData,
     paymentsData,
-    tagRes,
+    tagData,
   ] = await Promise.all([
     sb.from('shop_settings').select('*').eq('id', 1).maybeSingle(),
     sb.from('cash_accounts').select('*').order('name'),
-    sb.from('items').select('*').order('name'),
-    sb.from('parties').select('*').order('name'),
+    fetchAllRows((from, to) => sb.from('items').select('*').order('name').order('id').range(from, to)),
+    fetchAllRows((from, to) => sb.from('parties').select('*').order('name').order('id').range(from, to)),
     fetchAllRows((from, to) =>
-      sb.from('sales').select('*').order('sale_date', { ascending: false }).range(from, to)
+      sb.from('sales').select('*').order('sale_date', { ascending: false }).order('id').range(from, to)
     ),
-    fetchAllRows((from, to) => sb.from('sale_items').select('*').range(from, to)),
+    fetchAllRows((from, to) => sb.from('sale_items').select('*').order('id').range(from, to)),
     fetchAllRows((from, to) =>
-      sb.from('purchases').select('*').order('purchase_date', { ascending: false }).range(from, to)
+      sb.from('purchases').select('*').order('purchase_date', { ascending: false }).order('id').range(from, to)
     ),
-    fetchAllRows((from, to) => sb.from('purchase_items').select('*').range(from, to)),
+    fetchAllRows((from, to) => sb.from('purchase_items').select('*').order('id').range(from, to)),
     fetchAllRows((from, to) =>
-      sb.from('payments').select('*').order('payment_date', { ascending: false }).range(from, to)
+      sb.from('payments').select('*').order('payment_date', { ascending: false }).order('id').range(from, to)
     ),
-    sb.from('tag_print_queue').select('*').order('created_at', { ascending: false }),
+    fetchAllRows((from, to) =>
+      sb.from('tag_print_queue').select('*').order('created_at', { ascending: false }).order('id').range(from, to)
+    ),
   ]);
 
   if (settingsRes.error) throw settingsRes.error;
   if (acctRes.error) throw acctRes.error;
-  if (itemsRes.error) throw itemsRes.error;
-  if (partiesRes.error) throw partiesRes.error;
-  if (tagRes.error) throw tagRes.error;
 
   const saleItemsBySale = new Map<string, SaleLineInput[]>();
   for (const row of saleItemsData) {
@@ -550,7 +549,7 @@ async function loadSnapshotFromSupabase(sb: SupabaseClient): Promise<AppDataSnap
       accountType: a.account_type,
       balance: Number(a.balance),
     })),
-    items: (itemsRes.data ?? []).map((i) => ({
+    items: itemsData.map((i) => ({
       id: i.id,
       barcode: i.barcode,
       name: i.name,
@@ -570,7 +569,7 @@ async function loadSnapshotFromSupabase(sb: SupabaseClient): Promise<AppDataSnap
       createdAt: i.created_at,
       updatedAt: i.updated_at,
     })),
-    parties: (partiesRes.data ?? []).map((p) => ({
+    parties: partiesData.map((p) => ({
       id: p.id,
       name: p.name,
       mobile: p.mobile ?? '',
@@ -661,7 +660,7 @@ async function loadSnapshotFromSupabase(sb: SupabaseClient): Promise<AppDataSnap
       mode: row.mode,
       notes: row.notes ?? '',
     })),
-    tagQueue: (tagRes.data ?? []).map((t) => ({
+    tagQueue: tagData.map((t) => ({
       id: t.id,
       itemId: t.item_id ?? undefined,
       barcode: t.barcode,
@@ -1586,197 +1585,359 @@ export function resetLocalDemoData(): AppDataSnapshot {
   return fresh;
 }
 
+async function runChunked<T>(
+  rows: T[],
+  chunkSize: number,
+  concurrency: number,
+  worker: (chunk: T[]) => Promise<void>,
+  onAfterChunk?: (completedCount: number, totalCount: number) => void
+): Promise<void> {
+  if (rows.length === 0) return;
+  const chunks: T[][] = [];
+  for (let i = 0; i < rows.length; i += chunkSize) {
+    chunks.push(rows.slice(i, i + chunkSize));
+  }
+  let nextIdx = 0;
+  let completed = 0;
+  const workerCount = Math.min(concurrency, chunks.length);
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (nextIdx < chunks.length) {
+        const idx = nextIdx;
+        nextIdx += 1;
+        const chunk = chunks[idx];
+        await worker(chunk);
+        completed += chunk.length;
+        onAfterChunk?.(completed, rows.length);
+      }
+    })
+  );
+}
+
+function dedupeByKey<T>(rows: T[], getKey: (row: T) => string): T[] {
+  const seen = new Map<string, T>();
+  for (let i = 0; i < rows.length; i += 1) {
+    seen.set(getKey(rows[i]), rows[i]);
+  }
+  return Array.from(seen.values());
+}
+
+function normalizeInvoiceKey(no: string): string {
+  return no
+    .trim()
+    .replace(/^#/, '')
+    .replace(/^inv[-\s]*/i, '')
+    .toUpperCase();
+}
+
+function normalizePartyPhoneKey(mobile: string): string {
+  const digits = mobile.replace(/\D/g, '');
+  if (!digits) return '';
+  if (digits.length === 12 && digits.startsWith('91')) return digits.slice(2);
+  if (digits.length === 11 && digits.startsWith('0')) return digits.slice(1);
+  if (digits.length >= 10) return digits.slice(-10);
+  return digits;
+}
+
 export async function importVyaparBundle(
   bundle: ParsedVyaparBundle,
-  options: VyaparMigrationOptions
+  options: VyaparMigrationOptions,
+  onProgress?: (label: string) => void
 ): Promise<VyaparMigrationResult> {
   const sb = getSupabaseClient();
   if (!sb) {
+    onProgress?.('Merging records into local database...');
     const snap = readLocalSnapshot();
     const { nextSnapshot, result } = applyVyaparMigrationToSnapshot(snap, bundle, options);
     writeLocalSnapshot(nextSnapshot);
     return result;
   }
 
-  // Supabase Cloud mode: load current snapshot, compute deterministic delta, and persist cleanly
+  onProgress?.('Loading existing cloud snapshot...');
   const currentSnap = await loadSnapshot();
+  onProgress?.('Matching parties, items, and invoices...');
   const { nextSnapshot, result } = applyVyaparMigrationToSnapshot(currentSnap, bundle, options);
   const now = new Date().toISOString();
 
-  // 1. Upsert Parties
+  // 1. Upsert Parties (chunked + mobile uniqueness guard)
   if (options.importParties && bundle.parties.length > 0) {
-    const partyRows = nextSnapshot.parties.map((p) => ({
-      id: p.id,
-      name: p.name,
-      mobile: p.mobile || null,
-      party_type: p.partyType,
-      address: p.address,
-      opening_balance: p.openingBalance,
-      current_balance: p.currentBalance,
-      gstin: p.gstin,
-      loyalty_points: p.loyaltyPoints,
-      notes: p.notes,
-      updated_at: now,
-    }));
-    const { error } = await sb.from('parties').upsert(partyRows, { onConflict: 'id' });
-    if (error) throw error;
+    const existingPartyIds = new Set(currentSnap.parties.map((p) => p.id));
+    const bundleMobiles = new Set(
+      bundle.parties.map((p) => normalizePartyPhoneKey(p.mobile)).filter(Boolean)
+    );
+    const bundleNames = new Set(
+      bundle.parties.map((p) => p.name.trim().toLowerCase()).filter(Boolean)
+    );
+    const touchedParties = nextSnapshot.parties.filter(
+      (p) =>
+        !existingPartyIds.has(p.id) ||
+        (p.mobile && bundleMobiles.has(normalizePartyPhoneKey(p.mobile))) ||
+        bundleNames.has(p.name.trim().toLowerCase())
+    );
+
+    const mobileOwner = new Map<string, string>();
+    for (const p of currentSnap.parties) {
+      if (p.mobile) mobileOwner.set(p.mobile, p.id);
+    }
+
+    const partyRows = dedupeByKey(
+      touchedParties.map((p) => {
+        let mobileVal: string | null = p.mobile || null;
+        if (mobileVal) {
+          const owner = mobileOwner.get(mobileVal);
+          if (owner && owner !== p.id) {
+            mobileVal = null;
+          } else {
+            mobileOwner.set(mobileVal, p.id);
+          }
+        }
+        return {
+          id: p.id,
+          name: p.name,
+          mobile: mobileVal,
+          party_type: p.partyType,
+          address: p.address,
+          opening_balance: p.openingBalance,
+          current_balance: p.currentBalance,
+          gstin: p.gstin,
+          loyalty_points: p.loyaltyPoints,
+          notes: p.notes,
+          updated_at: now,
+        };
+      }),
+      (r) => r.id
+    );
+
+    await runChunked(
+      partyRows,
+      400,
+      3,
+      async (chunk) => {
+        const { error } = await sb.from('parties').upsert(chunk, { onConflict: 'id' });
+        if (error) throw error;
+      },
+      (done, total) => onProgress?.(`Uploading Parties (${done.toLocaleString()} / ${total.toLocaleString()})...`)
+    );
   }
 
-  // 2. Upsert Items
+  // 2. Upsert Items (chunked)
   if (options.importItems && bundle.items.length > 0) {
-    const itemRows = nextSnapshot.items.map((i) => ({
-      id: i.id,
-      barcode: i.barcode,
-      name: i.name,
-      category: i.category,
-      size_range: i.sizeRange,
-      unit: i.unit,
-      retail_price: i.retailPrice,
-      default_discount_value: i.defaultDiscountValue,
-      default_discount_type: i.defaultDiscountType,
-      wholesale_price: i.wholesalePrice,
-      purchase_price: i.purchasePrice,
-      mrp: i.mrp,
-      current_stock: i.currentStock,
-      min_stock_alert: i.minStockAlert,
-      tax_rate: i.taxRate,
-      is_active: i.isActive,
-      updated_at: now,
-    }));
-    const { error } = await sb.from('items').upsert(itemRows, { onConflict: 'barcode' });
-    if (error) throw error;
+    const existingItemIds = new Set(currentSnap.items.map((i) => i.id));
+    const bundleCodes = new Set(bundle.items.map((i) => i.barcode.trim().toUpperCase()));
+    const bundleItemNames = new Set(bundle.items.map((i) => i.name.trim().toLowerCase()));
+    const touchedItems = nextSnapshot.items.filter(
+      (i) =>
+        !existingItemIds.has(i.id) ||
+        bundleCodes.has(i.barcode.trim().toUpperCase()) ||
+        bundleItemNames.has(i.name.trim().toLowerCase())
+    );
+
+    const itemRows = dedupeByKey(
+      touchedItems.map((i) => ({
+        id: i.id,
+        barcode: i.barcode,
+        name: i.name,
+        category: i.category,
+        size_range: i.sizeRange,
+        unit: i.unit,
+        retail_price: i.retailPrice,
+        default_discount_value: i.defaultDiscountValue,
+        default_discount_type: i.defaultDiscountType,
+        wholesale_price: i.wholesalePrice,
+        purchase_price: i.purchasePrice,
+        mrp: i.mrp,
+        current_stock: i.currentStock,
+        min_stock_alert: i.minStockAlert,
+        tax_rate: i.taxRate,
+        is_active: i.isActive,
+        updated_at: now,
+      })),
+      (r) => r.barcode
+    );
+
+    await runChunked(
+      itemRows,
+      400,
+      3,
+      async (chunk) => {
+        const { error } = await sb.from('items').upsert(chunk, { onConflict: 'barcode' });
+        if (error) throw error;
+      },
+      (done, total) => onProgress?.(`Uploading Items (${done.toLocaleString()} / ${total.toLocaleString()})...`)
+    );
   }
 
-  // 3. Upsert Imported Sales & Sale Items
+  // 3. Upsert Imported Sales & Sale Items (chunked)
   if (options.importSales && bundle.sales.length > 0) {
     const existingIds = new Set(currentSnap.sales.map((s) => s.id));
-    const importedNos = new Set(bundle.sales.map((s) => s.invoiceNo.trim().toUpperCase()));
-    const touchedSales = nextSnapshot.sales.filter(
-      (s) => !existingIds.has(s.id) || importedNos.has(s.invoiceNo.trim().toUpperCase())
+    const importedKeys = new Set(bundle.sales.map((s) => normalizeInvoiceKey(s.invoiceNo)));
+    const touchedSales = dedupeByKey(
+      nextSnapshot.sales.filter(
+        (s) => !existingIds.has(s.id) || importedKeys.has(normalizeInvoiceKey(s.invoiceNo))
+      ),
+      (s) => s.invoiceNo
     );
-    for (const s of touchedSales) {
-      const { error: sErr } = await sb.from('sales').upsert(
-        {
-          id: s.id,
-          doc_type: s.docType,
-          invoice_no: s.invoiceNo,
-          sale_date: s.saleDate,
-          party_id: s.partyId ?? null,
-          customer_name: s.customerName,
-          customer_mobile: s.customerMobile,
-          pricing_mode: s.pricingMode,
-          subtotal: s.subtotal,
-          item_discount_total: s.itemDiscountTotal,
-          bill_discount_value: s.billDiscountValue,
-          bill_discount_type: s.billDiscountType,
-          bill_discount_amount: s.billDiscountAmount,
-          additional_charges: s.additionalCharges,
-          net_total: s.netTotal,
-          amount_received: s.amountReceived,
-          balance_due: s.balanceDue,
-          payment_mode: s.paymentMode,
-          payment_split: s.paymentSplit,
-          remarks: s.remarks,
-        },
-        { onConflict: 'id' }
-      );
-      if (sErr) throw sErr;
 
-      await sb.from('sale_items').delete().eq('sale_id', s.id);
-      if (s.items.length > 0) {
-        const { error: liErr } = await sb.from('sale_items').insert(
-          s.items.map((l) => ({
-            sale_id: s.id,
-            item_id: l.itemId ?? null,
-            barcode: l.barcode,
-            item_name: l.itemName,
-            size_range: l.sizeRange,
-            qty: l.qty,
-            unit: l.unit,
-            unit_price: l.unitPrice,
-            discount_value: l.discountValue,
-            discount_type: l.discountType,
-            discount_amount: l.discountAmount,
-            tax_rate: 0,
-            line_total: l.lineTotal,
-            purchase_price_snapshot: l.purchasePriceSnapshot,
-          }))
-        );
-        if (liErr) throw liErr;
-      }
+    const saleHeaderRows = touchedSales.map((s) => ({
+      id: s.id,
+      doc_type: s.docType,
+      invoice_no: s.invoiceNo,
+      sale_date: s.saleDate,
+      party_id: s.partyId ?? null,
+      customer_name: s.customerName,
+      customer_mobile: s.customerMobile,
+      pricing_mode: s.pricingMode,
+      subtotal: s.subtotal,
+      item_discount_total: s.itemDiscountTotal,
+      bill_discount_value: s.billDiscountValue,
+      bill_discount_type: s.billDiscountType,
+      bill_discount_amount: s.billDiscountAmount,
+      additional_charges: s.additionalCharges,
+      net_total: s.netTotal,
+      amount_received: s.amountReceived,
+      balance_due: s.balanceDue,
+      payment_mode: s.paymentMode,
+      payment_split: s.paymentSplit,
+      remarks: s.remarks,
+    }));
+
+    await runChunked(
+      saleHeaderRows,
+      300,
+      3,
+      async (chunk) => {
+        const { error } = await sb.from('sales').upsert(chunk, { onConflict: 'id' });
+        if (error) throw error;
+      },
+      (done, total) => onProgress?.(`Uploading Sale Invoices (${done.toLocaleString()} / ${total.toLocaleString()})...`)
+    );
+
+    const updatedSaleIds = touchedSales.filter((s) => existingIds.has(s.id)).map((s) => s.id);
+    if (updatedSaleIds.length > 0) {
+      await runChunked(updatedSaleIds, 200, 3, async (idChunk) => {
+        const { error } = await sb.from('sale_items').delete().in('sale_id', idChunk);
+        if (error) throw error;
+      });
     }
+
+    const allSaleItemRows = touchedSales.flatMap((s) =>
+      s.items.map((l) => ({
+        sale_id: s.id,
+        item_id: l.itemId ?? null,
+        barcode: l.barcode,
+        item_name: l.itemName,
+        size_range: l.sizeRange,
+        qty: l.qty,
+        unit: l.unit,
+        unit_price: l.unitPrice,
+        discount_value: l.discountValue,
+        discount_type: l.discountType,
+        discount_amount: l.discountAmount,
+        tax_rate: 0,
+        line_total: l.lineTotal,
+        purchase_price_snapshot: l.purchasePriceSnapshot,
+      }))
+    );
+
+    await runChunked(
+      allSaleItemRows,
+      450,
+      3,
+      async (chunk) => {
+        const { error } = await sb.from('sale_items').insert(chunk);
+        if (error) throw error;
+      },
+      (done, total) => onProgress?.(`Uploading Line Items (${done.toLocaleString()} / ${total.toLocaleString()})...`)
+    );
   }
 
-  // 4. Upsert Imported Purchases & Purchase Items
+  // 4. Upsert Imported Purchases & Purchase Items (chunked)
   if (options.importPurchases && bundle.purchases.length > 0) {
     const existingIds = new Set(currentSnap.purchases.map((p) => p.id));
-    const importedNos = new Set(bundle.purchases.map((p) => p.purchaseNo.trim().toUpperCase()));
-    const touchedPurchases = nextSnapshot.purchases.filter(
-      (p) => !existingIds.has(p.id) || importedNos.has(p.purchaseNo.trim().toUpperCase())
+    const importedKeys = new Set(bundle.purchases.map((p) => normalizeInvoiceKey(p.purchaseNo)));
+    const touchedPurchases = dedupeByKey(
+      nextSnapshot.purchases.filter(
+        (p) => !existingIds.has(p.id) || importedKeys.has(normalizeInvoiceKey(p.purchaseNo))
+      ),
+      (p) => p.purchaseNo
     );
-    for (const p of touchedPurchases) {
-      const { error: pErr } = await sb.from('purchases').upsert(
-        {
-          id: p.id,
-          purchase_no: p.purchaseNo,
-          supplier_bill_no: p.supplierBillNo,
-          purchase_date: p.purchaseDate,
-          party_id: p.partyId ?? null,
-          supplier_name: p.supplierName,
-          total_amount: p.totalAmount,
-          amount_paid: p.amountPaid,
-          balance_due: p.balanceDue,
-          payment_mode: p.paymentMode,
-          notes: p.notes,
-        },
-        { onConflict: 'id' }
-      );
-      if (pErr) throw pErr;
 
-      await sb.from('purchase_items').delete().eq('purchase_id', p.id);
-      if (p.items.length > 0) {
-        const { error: piErr } = await sb.from('purchase_items').insert(
-          p.items.map((l) => ({
-            purchase_id: p.id,
-            item_id: l.itemId ?? null,
-            barcode: l.barcode,
-            item_name: l.itemName,
-            size_range: l.sizeRange,
-            qty: l.qty,
-            unit: l.unit,
-            purchase_rate: l.purchaseRate,
-            retail_price_snapshot: l.retailPriceSnapshot,
-            wholesale_price_snapshot: l.wholesalePriceSnapshot,
-            line_total: l.lineTotal,
-          }))
-        );
-        if (piErr) throw piErr;
-      }
+    const purchaseRows = touchedPurchases.map((p) => ({
+      id: p.id,
+      purchase_no: p.purchaseNo,
+      supplier_bill_no: p.supplierBillNo,
+      purchase_date: p.purchaseDate,
+      party_id: p.partyId ?? null,
+      supplier_name: p.supplierName,
+      total_amount: p.totalAmount,
+      amount_paid: p.amountPaid,
+      balance_due: p.balanceDue,
+      payment_mode: p.paymentMode,
+      notes: p.notes,
+    }));
+
+    await runChunked(
+      purchaseRows,
+      300,
+      3,
+      async (chunk) => {
+        const { error } = await sb.from('purchases').upsert(chunk, { onConflict: 'id' });
+        if (error) throw error;
+      },
+      (done, total) => onProgress?.(`Uploading Purchases (${done.toLocaleString()} / ${total.toLocaleString()})...`)
+    );
+
+    const updatedPurchaseIds = touchedPurchases.filter((p) => existingIds.has(p.id)).map((p) => p.id);
+    if (updatedPurchaseIds.length > 0) {
+      await runChunked(updatedPurchaseIds, 200, 3, async (idChunk) => {
+        const { error } = await sb.from('purchase_items').delete().in('purchase_id', idChunk);
+        if (error) throw error;
+      });
     }
+
+    const allPurchaseItemRows = touchedPurchases.flatMap((p) =>
+      p.items.map((l) => ({
+        purchase_id: p.id,
+        item_id: l.itemId ?? null,
+        barcode: l.barcode,
+        item_name: l.itemName,
+        size_range: l.sizeRange,
+        qty: l.qty,
+        unit: l.unit,
+        purchase_rate: l.purchaseRate,
+        retail_price_snapshot: l.retailPriceSnapshot,
+        wholesale_price_snapshot: l.wholesalePriceSnapshot,
+        line_total: l.lineTotal,
+      }))
+    );
+
+    await runChunked(allPurchaseItemRows, 450, 3, async (chunk) => {
+      const { error } = await sb.from('purchase_items').insert(chunk);
+      if (error) throw error;
+    });
   }
 
-  // 5. Insert Newly Added Payments
+  // 5. Insert Newly Added Payments (chunked)
   if (options.importPayments && bundle.payments.length > 0) {
     const existingIds = new Set(currentSnap.payments.map((p) => p.id));
     const addedPayments = nextSnapshot.payments.filter((p) => !existingIds.has(p.id));
-    if (addedPayments.length > 0) {
-      const { error: payErr } = await sb.from('payments').insert(
-        addedPayments.map((p) => ({
-          id: p.id,
-          payment_type: p.paymentType,
-          payment_date: p.paymentDate,
-          party_id: p.partyId ?? null,
-          party_name: p.partyName,
-          amount: p.amount,
-          mode: p.mode,
-          notes: p.notes,
-        }))
-      );
-      if (payErr) throw payErr;
-    }
+    const paymentRows = addedPayments.map((p) => ({
+      id: p.id,
+      payment_type: p.paymentType,
+      payment_date: p.paymentDate,
+      party_id: p.partyId ?? null,
+      party_name: p.partyName,
+      amount: p.amount,
+      mode: p.mode,
+      notes: p.notes,
+    }));
+    await runChunked(paymentRows, 400, 3, async (chunk) => {
+      const { error } = await sb.from('payments').insert(chunk);
+      if (error) throw error;
+    });
   }
 
-  // 6. Advance nextInvoiceNo & nextPurchaseNo in shop_settings
+  onProgress?.('Finalizing shop settings...');
   await saveSettings(nextSnapshot.settings);
   return result;
 }
@@ -1924,54 +2085,64 @@ export async function pushLocalDataToSupabase(
     }
   }
 
-  // 3. Parties
+  // 3. Parties (chunked)
   if (local.parties.length > 0) {
-    const partyRows = local.parties.map((p) => ({
-      id: p.id,
-      name: p.name,
-      mobile: p.mobile || null,
-      party_type: p.partyType,
-      address: p.address,
-      opening_balance: p.openingBalance,
-      current_balance: p.currentBalance,
-      gstin: p.gstin,
-      loyalty_points: p.loyaltyPoints,
-      notes: p.notes,
-      updated_at: now,
-    }));
-    const { error } = await sb.from('parties').upsert(partyRows, { onConflict: 'id' });
-    if (error) throw error;
+    const partyRows = dedupeByKey(
+      local.parties.map((p) => ({
+        id: p.id,
+        name: p.name,
+        mobile: p.mobile || null,
+        party_type: p.partyType,
+        address: p.address,
+        opening_balance: p.openingBalance,
+        current_balance: p.currentBalance,
+        gstin: p.gstin,
+        loyalty_points: p.loyaltyPoints,
+        notes: p.notes,
+        updated_at: now,
+      })),
+      (r) => r.id
+    );
+    await runChunked(partyRows, 400, 3, async (chunk) => {
+      const { error } = await sb.from('parties').upsert(chunk, { onConflict: 'id' });
+      if (error) throw error;
+    });
   }
 
-  // 4. Items
+  // 4. Items (chunked)
   if (local.items.length > 0) {
-    const itemRows = local.items.map((i) => ({
-      id: i.id,
-      barcode: i.barcode.trim().toUpperCase(),
-      name: i.name.trim(),
-      category: i.category.trim().toUpperCase() || 'GENERAL',
-      size_range: i.sizeRange.trim() || 'FREE SIZE',
-      unit: i.unit.trim().toUpperCase() || 'PCS',
-      retail_price: i.retailPrice,
-      default_discount_value: i.defaultDiscountValue,
-      default_discount_type: i.defaultDiscountType,
-      wholesale_price: i.wholesalePrice,
-      purchase_price: i.purchasePrice,
-      mrp: i.mrp,
-      current_stock: i.currentStock,
-      min_stock_alert: i.minStockAlert,
-      tax_rate: i.taxRate,
-      is_active: i.isActive,
-      updated_at: now,
-    }));
-    const { error } = await sb.from('items').upsert(itemRows, { onConflict: 'barcode' });
-    if (error) throw error;
+    const itemRows = dedupeByKey(
+      local.items.map((i) => ({
+        id: i.id,
+        barcode: i.barcode.trim().toUpperCase(),
+        name: i.name.trim(),
+        category: i.category.trim().toUpperCase() || 'GENERAL',
+        size_range: i.sizeRange.trim() || 'FREE SIZE',
+        unit: i.unit.trim().toUpperCase() || 'PCS',
+        retail_price: i.retailPrice,
+        default_discount_value: i.defaultDiscountValue,
+        default_discount_type: i.defaultDiscountType,
+        wholesale_price: i.wholesalePrice,
+        purchase_price: i.purchasePrice,
+        mrp: i.mrp,
+        current_stock: i.currentStock,
+        min_stock_alert: i.minStockAlert,
+        tax_rate: i.taxRate,
+        is_active: i.isActive,
+        updated_at: now,
+      })),
+      (r) => r.barcode
+    );
+    await runChunked(itemRows, 400, 3, async (chunk) => {
+      const { error } = await sb.from('items').upsert(chunk, { onConflict: 'barcode' });
+      if (error) throw error;
+    });
   }
 
-  // 5. Sales & Sale Items
-  for (const s of local.sales) {
-    const { error: sErr } = await sb.from('sales').upsert(
-      {
+  // 5. Sales & Sale Items (chunked)
+  if (local.sales.length > 0) {
+    const saleHeaderRows = dedupeByKey(
+      local.sales.map((s) => ({
         id: s.id,
         doc_type: s.docType,
         invoice_no: s.invoiceNo,
@@ -1992,39 +2163,52 @@ export async function pushLocalDataToSupabase(
         payment_mode: s.paymentMode,
         payment_split: s.paymentSplit,
         remarks: s.remarks,
-      },
-      { onConflict: 'id' }
+      })),
+      (r) => r.invoice_no
     );
-    if (sErr) throw sErr;
+    await runChunked(saleHeaderRows, 300, 3, async (chunk) => {
+      const { error } = await sb.from('sales').upsert(chunk, { onConflict: 'id' });
+      if (error) throw error;
+    });
 
-    await sb.from('sale_items').delete().eq('sale_id', s.id);
-    if (s.items.length > 0) {
-      const { error: liErr } = await sb.from('sale_items').insert(
-        s.items.map((l) => ({
-          sale_id: s.id,
-          item_id: l.itemId ?? null,
-          barcode: l.barcode,
-          item_name: l.itemName,
-          size_range: l.sizeRange,
-          qty: l.qty,
-          unit: l.unit,
-          unit_price: l.unitPrice,
-          discount_value: l.discountValue,
-          discount_type: l.discountType,
-          discount_amount: l.discountAmount,
-          tax_rate: 0,
-          line_total: l.lineTotal,
-          purchase_price_snapshot: l.purchasePriceSnapshot,
-        }))
-      );
-      if (liErr) throw liErr;
-    }
+    await runChunked(
+      local.sales.map((s) => s.id),
+      200,
+      3,
+      async (idChunk) => {
+        const { error } = await sb.from('sale_items').delete().in('sale_id', idChunk);
+        if (error) throw error;
+      }
+    );
+
+    const saleItemRows = local.sales.flatMap((s) =>
+      s.items.map((l) => ({
+        sale_id: s.id,
+        item_id: l.itemId ?? null,
+        barcode: l.barcode,
+        item_name: l.itemName,
+        size_range: l.sizeRange,
+        qty: l.qty,
+        unit: l.unit,
+        unit_price: l.unitPrice,
+        discount_value: l.discountValue,
+        discount_type: l.discountType,
+        discount_amount: l.discountAmount,
+        tax_rate: 0,
+        line_total: l.lineTotal,
+        purchase_price_snapshot: l.purchasePriceSnapshot,
+      }))
+    );
+    await runChunked(saleItemRows, 450, 3, async (chunk) => {
+      const { error } = await sb.from('sale_items').insert(chunk);
+      if (error) throw error;
+    });
   }
 
-  // 6. Purchases & Purchase Items
-  for (const p of local.purchases) {
-    const { error: pErr } = await sb.from('purchases').upsert(
-      {
+  // 6. Purchases & Purchase Items (chunked)
+  if (local.purchases.length > 0) {
+    const purchaseRows = dedupeByKey(
+      local.purchases.map((p) => ({
         id: p.id,
         purchase_no: p.purchaseNo,
         supplier_bill_no: p.supplierBillNo,
@@ -2036,35 +2220,48 @@ export async function pushLocalDataToSupabase(
         balance_due: p.balanceDue,
         payment_mode: p.paymentMode,
         notes: p.notes,
-      },
-      { onConflict: 'id' }
+      })),
+      (r) => r.purchase_no
     );
-    if (pErr) throw pErr;
+    await runChunked(purchaseRows, 300, 3, async (chunk) => {
+      const { error } = await sb.from('purchases').upsert(chunk, { onConflict: 'id' });
+      if (error) throw error;
+    });
 
-    await sb.from('purchase_items').delete().eq('purchase_id', p.id);
-    if (p.items.length > 0) {
-      const { error: piErr } = await sb.from('purchase_items').insert(
-        p.items.map((l) => ({
-          purchase_id: p.id,
-          item_id: l.itemId ?? null,
-          barcode: l.barcode,
-          item_name: l.itemName,
-          size_range: l.sizeRange,
-          qty: l.qty,
-          unit: l.unit,
-          purchase_rate: l.purchaseRate,
-          retail_price_snapshot: l.retailPriceSnapshot,
-          wholesale_price_snapshot: l.wholesalePriceSnapshot,
-          line_total: l.lineTotal,
-        }))
-      );
-      if (piErr) throw piErr;
-    }
+    await runChunked(
+      local.purchases.map((p) => p.id),
+      200,
+      3,
+      async (idChunk) => {
+        const { error } = await sb.from('purchase_items').delete().in('purchase_id', idChunk);
+        if (error) throw error;
+      }
+    );
+
+    const purchaseItemRows = local.purchases.flatMap((p) =>
+      p.items.map((l) => ({
+        purchase_id: p.id,
+        item_id: l.itemId ?? null,
+        barcode: l.barcode,
+        item_name: l.itemName,
+        size_range: l.sizeRange,
+        qty: l.qty,
+        unit: l.unit,
+        purchase_rate: l.purchaseRate,
+        retail_price_snapshot: l.retailPriceSnapshot,
+        wholesale_price_snapshot: l.wholesalePriceSnapshot,
+        line_total: l.lineTotal,
+      }))
+    );
+    await runChunked(purchaseItemRows, 450, 3, async (chunk) => {
+      const { error } = await sb.from('purchase_items').insert(chunk);
+      if (error) throw error;
+    });
   }
 
-  // 7. Payments
+  // 7. Payments (chunked)
   if (local.payments.length > 0) {
-    const { error: payErr } = await sb.from('payments').upsert(
+    await runChunked(
       local.payments.map((p) => ({
         id: p.id,
         payment_type: p.paymentType,
@@ -2075,15 +2272,19 @@ export async function pushLocalDataToSupabase(
         mode: p.mode,
         notes: p.notes,
       })),
-      { onConflict: 'id' }
+      400,
+      3,
+      async (chunk) => {
+        const { error } = await sb.from('payments').upsert(chunk, { onConflict: 'id' });
+        if (error) throw error;
+      }
     );
-    if (payErr) throw payErr;
   }
 
-  // 8. Pending Tag Queue
+  // 8. Pending Tag Queue (chunked)
   const pendingTags = local.tagQueue.filter((t) => t.status === 'PENDING');
   if (pendingTags.length > 0) {
-    const { error: tagErr } = await sb.from('tag_print_queue').upsert(
+    await runChunked(
       pendingTags.map((t) => ({
         id: t.id,
         item_id: t.itemId ?? null,
@@ -2096,9 +2297,13 @@ export async function pushLocalDataToSupabase(
         source: t.source,
         status: t.status,
       })),
-      { onConflict: 'id' }
+      400,
+      3,
+      async (chunk) => {
+        const { error } = await sb.from('tag_print_queue').upsert(chunk, { onConflict: 'id' });
+        if (error) throw error;
+      }
     );
-    if (tagErr) throw tagErr;
   }
 
   return {

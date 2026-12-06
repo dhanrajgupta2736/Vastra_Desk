@@ -576,9 +576,10 @@ export function App() {
 
   async function handleVyaparMigration(
     bundle: ParsedVyaparBundle,
-    options: VyaparMigrationOptions
+    options: VyaparMigrationOptions,
+    onProgress?: (label: string) => void
   ) {
-    const res = await importVyaparBundle(bundle, options);
+    const res = await importVyaparBundle(bundle, options, onProgress);
     await refresh();
     return res;
   }

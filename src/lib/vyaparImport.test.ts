@@ -294,3 +294,65 @@ test('parseVyaparWorkbooks skips Vyapar report title banners, joins Sale Report 
   assert.equal(second.result.purchases.skipped, 1);
   assert.equal(second.result.payments.skipped, 1);
 });
+
+test('parses Received/Paid Amount, Invoice No./Txn No., split Cash+PHONEPE columns, and scales to large exports', () => {
+  const wb = XLSX.utils.book_new();
+  const wsSales = XLSX.utils.aoa_to_sheet([
+    ['Generated on Dec 06, 2026 at 5:10 pm'],
+    [],
+    [
+      'Date',
+      'Order No',
+      'Invoice No',
+      'Party Name',
+      'Party Phone No.',
+      'Total Amount',
+      'Payment Type',
+      'Received/Paid Amount',
+      'Balance Due',
+      'Cash',
+      'CARD SWIPE',
+      'GPAY',
+      'PHONEPE',
+    ],
+    ['06/12/2026', '', '10008', '9307663794', '9307663794', 1000, 'Cash', 1000, 0, 400, 0, 0, 600],
+    ['05/12/2026', '', '10007', 'Ramesh', '8308172430', 500, 'Cash', 300, 200, 300, 0, 0, 0],
+    ['', '', '', 'Total', '', 1500, '', '', '', 700, 0, 0, 600],
+  ]);
+  const wsDetails = XLSX.utils.aoa_to_sheet([
+    ['Generated on Dec 06, 2026'],
+    [
+      'Date',
+      'Invoice No./Txn No.',
+      'Party Name',
+      'Item Name',
+      'Item Code',
+      'Quantity',
+      'Unit',
+      'UnitPrice',
+      'Discount Percent',
+      'Discount',
+      'Amount',
+    ],
+    ['06/12/2026', '10008', '9307663794', 'LYRA LEGGINS', 'LYRALEGINS', 2, 'Pcs', 500, 0, 0, 1000],
+    ['05/12/2026', '10007', 'Ramesh', 'SHORT KURTI', 'SKS85', 1, 'Pcs', 600, 16.67, 100, 500],
+  ]);
+  XLSX.utils.book_append_sheet(wb, wsSales, 'Sale Report');
+  XLSX.utils.book_append_sheet(wb, wsDetails, 'Item Details');
+
+  const bundle = parseVyaparWorkbooks([{ fileName: 'SaleReport.xlsx', data: wbToBytes(wb) }]);
+  assert.equal(bundle.sales.length, 2);
+
+  const s10008 = bundle.sales.find((s) => s.invoiceNo === '10008');
+  assert.ok(s10008);
+  assert.equal(s10008.paymentMode, 'SPLIT');
+  assert.equal(s10008.paymentSplit.length, 2);
+  assert.equal(s10008.amountReceived, 1000);
+  assert.equal(s10008.items[0].barcode, 'LYRALEGINS');
+
+  const s10007 = bundle.sales.find((s) => s.invoiceNo === '10007');
+  assert.ok(s10007);
+  assert.equal(s10007.amountReceived, 300);
+  assert.equal(s10007.balanceDue, 200);
+  assert.equal(s10007.items[0].discountAmount, 100);
+});

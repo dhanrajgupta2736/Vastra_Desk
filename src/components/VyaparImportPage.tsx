@@ -22,7 +22,7 @@ import { formatDateShort, formatInr } from '../lib/format';
 import { formatPaymentModeLabel, getReceiptCustomerDisplay } from '../lib/printLayouts';
 import {
   downloadVyaparSampleWorkbook,
-  parseVyaparWorkbooks,
+  parseVyaparWorkbooksAsync,
   type ParsedVyaparBundle,
   type VyaparMigrationOptions,
   type VyaparMigrationResult,
@@ -35,7 +35,8 @@ interface VyaparImportPageProps {
   storageMode: 'SUPABASE' | 'LOCAL';
   onCommitMigration: (
     bundle: ParsedVyaparBundle,
-    options: VyaparMigrationOptions
+    options: VyaparMigrationOptions,
+    onProgress?: (label: string) => void
   ) => Promise<VyaparMigrationResult>;
   onNavigate: (tab: NavSection) => void;
 }
@@ -89,7 +90,11 @@ export const VyaparImportPage: React.FC<VyaparImportPageProps> = ({
     payments: true,
   });
 
+  const [parsedBundle, setParsedBundle] = React.useState<ParsedVyaparBundle | null>(null);
+  const [parsing, setParsing] = React.useState(false);
+  const [parseStatus, setParseStatus] = React.useState<string | null>(null);
   const [importing, setImporting] = React.useState(false);
+  const [importProgress, setImportProgress] = React.useState<string | null>(null);
   const [importError, setImportError] = React.useState<string | null>(null);
   const [lastResult, setLastResult] = React.useState<VyaparMigrationResult | null>(null);
   const [toast, setToast] = React.useState<string | null>(null);
@@ -102,15 +107,42 @@ export const VyaparImportPage: React.FC<VyaparImportPageProps> = ({
     setTimeout(() => setToast((c) => (c === msg ? null : c)), 4000);
   }
 
-  const parsedBundle = React.useMemo<ParsedVyaparBundle | null>(() => {
-    if (stagedFiles.length === 0) return null;
-    return parseVyaparWorkbooks(
+  React.useEffect(() => {
+    if (stagedFiles.length === 0) {
+      setParsedBundle(null);
+      setParsing(false);
+      setParseStatus(null);
+      return;
+    }
+    let cancelled = false;
+    setParsing(true);
+    setParseStatus(`Reading ${stagedFiles.length} Excel file${stagedFiles.length === 1 ? '' : 's'}...`);
+    void parseVyaparWorkbooksAsync(
       stagedFiles.map((f) => ({
         fileName: f.fileName,
         data: f.data,
         forceKind: f.forceKind,
-      }))
+      })),
+      (label) => {
+        if (!cancelled) setParseStatus(label);
+      }
+    ).then(
+      (res) => {
+        if (cancelled) return;
+        setParsedBundle(res);
+        setParsing(false);
+        setParseStatus(null);
+      },
+      (err) => {
+        if (cancelled) return;
+        setImportError(err instanceof Error ? err.message : 'Failed to parse Vyapar Excel files');
+        setParsing(false);
+        setParseStatus(null);
+      }
     );
+    return () => {
+      cancelled = true;
+    };
   }, [stagedFiles]);
 
   // Automatically pick first non-empty preview tab whenever new files are added
@@ -176,23 +208,29 @@ export const VyaparImportPage: React.FC<VyaparImportPageProps> = ({
     if (!parsedBundle || importing) return;
     setImportError(null);
     setImporting(true);
+    setImportProgress('Preparing Vyapar import...');
     try {
-      const res = await onCommitMigration(parsedBundle, {
-        duplicateStrategy,
-        clearStarterDemoData,
-        adjustBalancesFromTransactions: !historicalMode,
-        importParties: enabledKinds.parties,
-        importItems: enabledKinds.items,
-        importSales: enabledKinds.sales,
-        importPurchases: enabledKinds.purchases,
-        importPayments: enabledKinds.payments,
-      });
+      const res = await onCommitMigration(
+        parsedBundle,
+        {
+          duplicateStrategy,
+          clearStarterDemoData,
+          adjustBalancesFromTransactions: !historicalMode,
+          importParties: enabledKinds.parties,
+          importItems: enabledKinds.items,
+          importSales: enabledKinds.sales,
+          importPurchases: enabledKinds.purchases,
+          importPayments: enabledKinds.payments,
+        },
+        (label) => setImportProgress(label)
+      );
       setLastResult(res);
       notify('Vyapar data imported successfully!');
     } catch (err) {
       setImportError(err instanceof Error ? err.message : 'Failed to import Vyapar data');
     } finally {
       setImporting(false);
+      setImportProgress(null);
     }
   }
 
@@ -204,12 +242,14 @@ export const VyaparImportPage: React.FC<VyaparImportPageProps> = ({
       (enabledKinds.payments ? parsedBundle.payments.length : 0)
     : 0;
 
-  const salesTotalAmount = parsedBundle
-    ? parsedBundle.sales.reduce((sum, s) => sum + s.netTotal, 0)
-    : 0;
-  const purchasesTotalAmount = parsedBundle
-    ? parsedBundle.purchases.reduce((sum, p) => sum + p.totalAmount, 0)
-    : 0;
+  const salesTotalAmount = React.useMemo(
+    () => (parsedBundle ? parsedBundle.sales.reduce((sum, s) => sum + s.netTotal, 0) : 0),
+    [parsedBundle]
+  );
+  const purchasesTotalAmount = React.useMemo(
+    () => (parsedBundle ? parsedBundle.purchases.reduce((sum, p) => sum + p.totalAmount, 0) : 0),
+    [parsedBundle]
+  );
 
   return (
     <div className="space-y-4 max-w-6xl">
@@ -458,8 +498,16 @@ export const VyaparImportPage: React.FC<VyaparImportPageProps> = ({
         </div>
       )}
 
+      {/* Parsing Progress Banner */}
+      {parsing && (
+        <div className="bg-sky-50 border border-sky-200 text-sky-900 rounded-xl px-4 py-3 text-xs font-semibold flex items-center gap-2.5">
+          <RefreshCw className="w-4 h-4 text-sky-600 animate-spin shrink-0" />
+          <span>{parseStatus || 'Parsing Vyapar Excel files...'}</span>
+        </div>
+      )}
+
       {/* Staged Files & Interactive Preview */}
-      {parsedBundle && (
+      {parsedBundle && !parsing && (
         <div className="space-y-4">
           {/* Detected Sheets Bar */}
           <div className="bg-white rounded-xl border border-[#dde3ec] p-4 space-y-3">
@@ -938,7 +986,8 @@ export const VyaparImportPage: React.FC<VyaparImportPageProps> = ({
               >
                 {importing ? (
                   <>
-                    <RefreshCw className="w-4 h-4 animate-spin" /> Importing Vyapar Data...
+                    <RefreshCw className="w-4 h-4 animate-spin" />{' '}
+                    {importProgress || 'Importing Vyapar Data...'}
                   </>
                 ) : (
                   <>

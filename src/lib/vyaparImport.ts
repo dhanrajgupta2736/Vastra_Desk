@@ -129,40 +129,143 @@ function makeId(): string {
   return `vy-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
+interface FastColumnPicker {
+  resolve: (candidates: string[]) => (row: Record<string, unknown>) => unknown;
+}
+
+const COMPACT_CACHE = new Map<string, string>();
+const NORM_CACHE = new Map<string, string>();
+
 function normHeader(h: unknown): string {
-  return String(h ?? '')
+  const s = String(h ?? '');
+  const cached = NORM_CACHE.get(s);
+  if (cached !== undefined) return cached;
+  const out = s
     .toLowerCase()
     .replace(/[\u00a0\s]+/g, ' ')
     .replace(/[^a-z0-9 %./#_-]/g, '')
     .trim();
+  if (NORM_CACHE.size < 2000) NORM_CACHE.set(s, out);
+  return out;
 }
 
 function compactKey(h: string): string {
-  return h.toLowerCase().replace(/[^a-z0-9]/g, '');
+  const cached = COMPACT_CACHE.get(h);
+  if (cached !== undefined) return cached;
+  const out = h.toLowerCase().replace(/[^a-z0-9]/g, '');
+  if (COMPACT_CACHE.size < 2000) COMPACT_CACHE.set(h, out);
+  return out;
+}
+
+function hasCellValue(val: unknown): boolean {
+  if (val === undefined || val === null) return false;
+  if (typeof val === 'number') return true;
+  if (typeof val === 'string') return val.trim() !== '';
+  return String(val).trim() !== '';
+}
+
+function createFastColumnPicker(
+  rows: Record<string, unknown>[],
+  knownHeaders?: string[]
+): FastColumnPicker {
+  const keys: string[] = [];
+  const seenKey = new Set<string>();
+  const addKey = (k: string) => {
+    if (!seenKey.has(k)) {
+      seenKey.add(k);
+      keys.push(k);
+    }
+  };
+
+  if (knownHeaders && knownHeaders.length > 0) {
+    for (let i = 0; i < knownHeaders.length; i += 1) addKey(knownHeaders[i]);
+  } else if (rows.length > 0) {
+    const sampleCount = rows.length <= 250 ? rows.length : 25;
+    for (let i = 0; i < sampleCount; i += 1) {
+      const rowKeys = Object.keys(rows[i]);
+      for (let j = 0; j < rowKeys.length; j += 1) addKey(rowKeys[j]);
+    }
+  }
+
+  const normMap = new Map<string, string[]>();
+  const compMap = new Map<string, string[]>();
+  for (let i = 0; i < keys.length; i += 1) {
+    const k = keys[i];
+    const nk = normHeader(k);
+    if (nk) {
+      const list = normMap.get(nk);
+      if (list) list.push(k);
+      else normMap.set(nk, [k]);
+    }
+    const ck = compactKey(k);
+    if (ck) {
+      const list = compMap.get(ck);
+      if (list) list.push(k);
+      else compMap.set(ck, [k]);
+    }
+  }
+
+  return {
+    resolve(candidates: string[]) {
+      const matched: string[] = [];
+      const seenMatched = new Set<string>();
+      for (let i = 0; i < candidates.length; i += 1) {
+        const list = normMap.get(normHeader(candidates[i]));
+        if (list) {
+          for (let j = 0; j < list.length; j += 1) {
+            if (!seenMatched.has(list[j])) {
+              seenMatched.add(list[j]);
+              matched.push(list[j]);
+            }
+          }
+        }
+      }
+      for (let i = 0; i < candidates.length; i += 1) {
+        const list = compMap.get(compactKey(candidates[i]));
+        if (list) {
+          for (let j = 0; j < list.length; j += 1) {
+            if (!seenMatched.has(list[j])) {
+              seenMatched.add(list[j]);
+              matched.push(list[j]);
+            }
+          }
+        }
+      }
+      if (matched.length === 0) {
+        return () => undefined;
+      }
+      if (matched.length === 1) {
+        const key = matched[0];
+        return (row: Record<string, unknown>) => {
+          const v = row[key];
+          return hasCellValue(v) ? v : undefined;
+        };
+      }
+      return (row: Record<string, unknown>) => {
+        for (let i = 0; i < matched.length; i += 1) {
+          const v = row[matched[i]];
+          if (hasCellValue(v)) return v;
+        }
+        return undefined;
+      };
+    },
+  };
 }
 
 function pickCell(row: Record<string, unknown>, candidates: string[]): unknown {
   const keys = Object.keys(row);
-  // First try exact normalized match
   for (const cand of candidates) {
     const cNorm = normHeader(cand);
     const hit = keys.find((k) => normHeader(k) === cNorm);
-    if (hit !== undefined) {
-      const val = row[hit];
-      if (val !== undefined && val !== null && String(val).trim() !== '') {
-        return val;
-      }
+    if (hit !== undefined && hasCellValue(row[hit])) {
+      return row[hit];
     }
   }
-  // Second try compact alphanumeric match
   for (const cand of candidates) {
     const cComp = compactKey(cand);
     const hit = keys.find((k) => compactKey(k) === cComp);
-    if (hit !== undefined) {
-      const val = row[hit];
-      if (val !== undefined && val !== null && String(val).trim() !== '') {
-        return val;
-      }
+    if (hit !== undefined && hasCellValue(row[hit])) {
+      return row[hit];
     }
   }
   return undefined;
@@ -333,6 +436,32 @@ export function normalizeVyaparPaymentMode(
   return 'CASH';
 }
 
+export function parseVyaparDateCached(
+  v: unknown,
+  cache: Map<string, string>,
+  fallbackIso: string
+): string {
+  if (v === undefined || v === null || v === '') return fallbackIso;
+  if (typeof v === 'string') {
+    const key = v.trim();
+    if (!key) return fallbackIso;
+    const hit = cache.get(key);
+    if (hit !== undefined) return hit;
+    const parsed = parseVyaparDate(key, fallbackIso);
+    if (cache.size < 10000) cache.set(key, parsed);
+    return parsed;
+  }
+  if (typeof v === 'number') {
+    const key = `#${v}`;
+    const hit = cache.get(key);
+    if (hit !== undefined) return hit;
+    const parsed = parseVyaparDate(v, fallbackIso);
+    if (cache.size < 10000) cache.set(key, parsed);
+    return parsed;
+  }
+  return parseVyaparDate(v, fallbackIso);
+}
+
 const KNOWN_HEADER_TOKENS = [
   'item name',
   'item code',
@@ -377,25 +506,6 @@ const KNOWN_HEADER_TOKENS = [
   'gstin',
   'address',
 ];
-
-function isSummaryFooterRow(row: Record<string, unknown>): boolean {
-  const values = Object.values(row)
-    .map((v) => String(v ?? '').trim())
-    .filter(Boolean);
-  if (values.length === 0) return true;
-  const firstNonEmpty = values[0].toLowerCase();
-  if (
-    firstNonEmpty === 'total' ||
-    firstNonEmpty === 'grand total' ||
-    firstNonEmpty === 'sub total' ||
-    firstNonEmpty === 'subtotal' ||
-    firstNonEmpty.startsWith('total:') ||
-    firstNonEmpty.startsWith('total ')
-  ) {
-    return true;
-  }
-  return false;
-}
 
 /**
  * Extracts header row + row objects from a worksheet, automatically skipping Vyapar's
@@ -450,26 +560,48 @@ export function extractSheetTable(sheet: XLSX.WorkSheet): {
   const headers: string[] = [];
   const usedCounts = new Map<string, number>();
 
-  headerCells.forEach((cell, cIdx) => {
-    const base = String(cell ?? '').trim() || `Column_${cIdx + 1}`;
+  for (let cIdx = 0; cIdx < headerCells.length; cIdx += 1) {
+    const base = String(headerCells[cIdx] ?? '').trim() || `Column_${cIdx + 1}`;
     const count = usedCounts.get(base) ?? 0;
     usedCounts.set(base, count + 1);
     headers.push(count === 0 ? base : `${base}_${count + 1}`);
-  });
+  }
 
+  const colCount = headers.length;
   const rows: Record<string, unknown>[] = [];
   for (let r = bestIdx + 1; r < matrix.length; r += 1) {
     const rawRow = matrix[r];
     if (!Array.isArray(rawRow)) continue;
-    const obj: Record<string, unknown> = {};
+
     let hasValue = false;
-    headers.forEach((h, cIdx) => {
-      const val = rawRow[cIdx] ?? '';
-      if (val !== '' && val !== null && val !== undefined) hasValue = true;
-      obj[h] = val;
-    });
+    let firstNonEmpty = '';
+    const obj: Record<string, unknown> = {};
+    const limit = Math.min(colCount, rawRow.length);
+
+    for (let cIdx = 0; cIdx < limit; cIdx += 1) {
+      const val = rawRow[cIdx];
+      if (val !== '' && val !== null && val !== undefined) {
+        if (!hasValue) {
+          const strVal = typeof val === 'string' ? val.trim() : String(val).trim();
+          if (strVal !== '') {
+            hasValue = true;
+            firstNonEmpty = strVal.toLowerCase();
+          }
+        }
+        obj[headers[cIdx]] = val;
+      }
+    }
     if (!hasValue) continue;
-    if (isSummaryFooterRow(obj)) continue;
+    if (
+      firstNonEmpty === 'total' ||
+      firstNonEmpty === 'grand total' ||
+      firstNonEmpty === 'sub total' ||
+      firstNonEmpty === 'subtotal' ||
+      firstNonEmpty.startsWith('total:') ||
+      firstNonEmpty.startsWith('total ')
+    ) {
+      continue;
+    }
     rows.push(obj);
   }
 
@@ -501,6 +633,8 @@ export function classifyVyaparSheet(
   const hasInvoiceNo = hasAnyHeader(headers, [
     'Invoice No.',
     'Invoice No',
+    'Invoice No./Txn No.',
+    'Invoice No/Txn No',
     'Ref No.',
     'Ref No',
     'Ref. No.',
@@ -638,76 +772,57 @@ export function classifyVyaparSheet(
 
 export function parseVyaparItemRows(
   rows: Record<string, unknown>[],
-  sourceFile?: string
+  sourceFile?: string,
+  knownHeaders?: string[]
 ): ParsedVyaparItem[] {
+  if (rows.length === 0) return [];
+  const picker = createFastColumnPicker(rows, knownHeaders);
+  const gName = picker.resolve(['Item Name', 'Item name', 'Product Name', 'Name', 'Item']);
+  const gCode = picker.resolve(['Item Code', 'Item code', 'Barcode', 'Code', 'SKU', 'Model No', 'Batch No']);
+  const gCat = picker.resolve(['Category', 'Item Category', 'Group']);
+  const gSize = picker.resolve(['Size', 'Size Range', 'Description', 'Variant']);
+  const gUnit = picker.resolve(['Base Unit', 'Unit', 'Primary Unit', 'Base Unit (x)']);
+  const gRetail = picker.resolve(['Sale Price', 'Sale price', 'Retail Price', 'Selling Price', 'Price']);
+  const gWholesale = picker.resolve(['Wholesale Price', 'Wholesale price', 'Wholesale Rate']);
+  const gPurchase = picker.resolve(['Purchase Price', 'Purchase price', 'Cost Price', 'Buy Price']);
+  const gMrp = picker.resolve(['MRP', 'Max Retail Price']);
+  const gStock = picker.resolve([
+    'Current Stock',
+    'Current stock',
+    'Stock Qty',
+    'Stock Quantity',
+    'Opening Stock',
+    'Opening Stock Qty',
+    'Opening stock quantity',
+    'Qty',
+  ]);
+  const gMinStock = picker.resolve(['Min Stock', 'Minimum Stock', 'Minimum Stock Qty', 'Low Stock']);
+  const gDisc = picker.resolve(['Disc. On Sale Price', 'Discount On Sale Price', 'Sale Discount', 'Discount']);
+  const gDiscType = picker.resolve(['Discount Type', 'Disc Type', 'Disc. Type']);
+
   const out: ParsedVyaparItem[] = [];
-  rows.forEach((row, idx) => {
-    const name = String(
-      pickCell(row, ['Item Name', 'Item name', 'Product Name', 'Name', 'Item']) ?? ''
-    ).trim();
-    if (!name) return;
+  for (let idx = 0; idx < rows.length; idx += 1) {
+    const row = rows[idx];
+    const name = String(gName(row) ?? '').trim();
+    if (!name) continue;
 
-    const rawCode = String(
-      pickCell(row, ['Item Code', 'Item code', 'Barcode', 'Code', 'SKU', 'Model No', 'Batch No']) ?? ''
-    ).trim();
+    const rawCode = String(gCode(row) ?? '').trim();
     const barcode = (rawCode || `VYP${String(1001 + idx)}`).toUpperCase();
-    const category = String(
-      pickCell(row, ['Category', 'Item Category', 'Group']) ?? 'GENERAL'
-    )
-      .trim()
-      .toUpperCase();
-    const sizeRange = String(
-      pickCell(row, ['Size', 'Size Range', 'Description', 'Variant']) ?? 'FREE SIZE'
-    )
-      .trim()
-      .toUpperCase();
-    const unit = String(
-      pickCell(row, ['Base Unit', 'Unit', 'Primary Unit', 'Base Unit (x)']) ?? 'PCS'
-    )
-      .trim()
-      .toUpperCase();
+    const category = String(gCat(row) ?? 'GENERAL').trim().toUpperCase();
+    const sizeRange = String(gSize(row) ?? 'FREE SIZE').trim().toUpperCase();
+    const unit = String(gUnit(row) ?? 'PCS').trim().toUpperCase();
 
-    const retailPrice = round2(
-      parseVyaparNumber(
-        pickCell(row, ['Sale Price', 'Sale price', 'Retail Price', 'Selling Price', 'Price'])
-      )
-    );
-    const wholesalePrice = round2(
-      parseVyaparNumber(pickCell(row, ['Wholesale Price', 'Wholesale price', 'Wholesale Rate']))
-    );
-    const purchasePrice = round2(
-      parseVyaparNumber(pickCell(row, ['Purchase Price', 'Purchase price', 'Cost Price', 'Buy Price']))
-    );
-    const mrp = round2(parseVyaparNumber(pickCell(row, ['MRP', 'Max Retail Price']), retailPrice));
-    const currentStock = round2(
-      parseVyaparNumber(
-        pickCell(row, [
-          'Current Stock',
-          'Current stock',
-          'Stock Qty',
-          'Stock Quantity',
-          'Opening Stock',
-          'Opening Stock Qty',
-          'Opening stock quantity',
-          'Qty',
-        ])
-      )
-    );
-    const minStockAlert = round2(
-      parseVyaparNumber(pickCell(row, ['Min Stock', 'Minimum Stock', 'Minimum Stock Qty', 'Low Stock']), 5)
-    );
+    const retailPrice = round2(parseVyaparNumber(gRetail(row)));
+    const wholesalePrice = round2(parseVyaparNumber(gWholesale(row)));
+    const purchasePrice = round2(parseVyaparNumber(gPurchase(row)));
+    const mrp = round2(parseVyaparNumber(gMrp(row), retailPrice));
+    const currentStock = round2(parseVyaparNumber(gStock(row)));
+    const minStockAlert = round2(parseVyaparNumber(gMinStock(row), 5));
 
-    const rawDiscCell = pickCell(row, [
-      'Disc. On Sale Price',
-      'Discount On Sale Price',
-      'Sale Discount',
-      'Discount',
-    ]);
+    const rawDiscCell = gDisc(row);
     const rawDiscStr = String(rawDiscCell ?? '');
     const defaultDiscountValue = round2(parseVyaparNumber(rawDiscCell, 0));
-    const rawDiscType = String(
-      pickCell(row, ['Discount Type', 'Disc Type', 'Disc. Type']) ?? ''
-    ).toUpperCase();
+    const rawDiscType = String(gDiscType(row) ?? '').toUpperCase();
 
     let defaultDiscountType: DiscountType = 'PERCENT';
     if (
@@ -742,57 +857,60 @@ export function parseVyaparItemRows(
       isActive: true,
       sourceFile,
     });
-  });
+  }
   return out;
 }
 
 export function parseVyaparPartyRows(
   rows: Record<string, unknown>[],
-  sourceFile?: string
+  sourceFile?: string,
+  knownHeaders?: string[]
 ): ParsedVyaparParty[] {
+  if (rows.length === 0) return [];
+  const picker = createFastColumnPicker(rows, knownHeaders);
+  const gName = picker.resolve(['Party Name', 'Name', 'Customer Name', 'Supplier Name']);
+  const gMobile = picker.resolve([
+    'Phone No.',
+    'Phone No',
+    'Phone Number',
+    'Mobile',
+    'Mobile No',
+    'Mobile No.',
+    'Contact No.',
+    'Contact No',
+    'Phone',
+  ]);
+  const gAddr = picker.resolve(['Address', 'Billing Address', 'Shipping Address']);
+  const gGstin = picker.resolve(['GSTIN', 'GST No.', 'GST No', 'GST Number']);
+  const gEmail = picker.resolve(['Email', 'Email ID']);
+  const gNotes = picker.resolve(['Notes', 'Remarks', 'Additional Field', 'Additional Field 1', 'Description']);
+  const gRec = picker.resolve(['Receivable Balance', 'To Receive', 'Receivable']);
+  const gPay = picker.resolve(['Payable Balance', 'To Pay', 'Payable']);
+  const gBal = picker.resolve(['Current Balance', 'Balance', 'Opening Balance', 'Closing Balance']);
+  const gBalType = picker.resolve(['Balance Type', 'Receivable/Payable', 'Dr/Cr', 'Type']);
+  const gOpening = picker.resolve(['Opening Balance']);
+  const gPartyType = picker.resolve(['Party Type', 'Party Group', 'Group', 'Category']);
+
   const out: ParsedVyaparParty[] = [];
 
-  rows.forEach((row) => {
-    const rawName = String(
-      pickCell(row, ['Party Name', 'Name', 'Customer Name', 'Supplier Name']) ?? ''
-    ).trim();
-    const mobile = normalizeIndianMobile(
-      pickCell(row, [
-        'Phone No.',
-        'Phone No',
-        'Phone Number',
-        'Mobile',
-        'Mobile No',
-        'Mobile No.',
-        'Contact No.',
-        'Contact No',
-        'Phone',
-      ])
-    );
+  for (let i = 0; i < rows.length; i += 1) {
+    const row = rows[i];
+    const rawName = String(gName(row) ?? '').trim();
+    const mobile = normalizeIndianMobile(gMobile(row));
 
     const name = rawName || mobile;
-    if (!name) return;
+    if (!name) continue;
 
-    const address = String(
-      pickCell(row, ['Address', 'Billing Address', 'Shipping Address']) ?? ''
-    ).trim();
-    const gstin = String(pickCell(row, ['GSTIN', 'GST No.', 'GST No', 'GST Number']) ?? '')
-      .trim()
-      .toUpperCase();
-    const email = String(pickCell(row, ['Email', 'Email ID']) ?? '').trim();
-    const rawNotes = String(
-      pickCell(row, ['Notes', 'Remarks', 'Additional Field', 'Additional Field 1', 'Description']) ?? ''
-    ).trim();
-    const notes = [email ? `Email: ${email}` : '', rawNotes].filter(Boolean).join(' · ');
+    const address = String(gAddr(row) ?? '').trim();
+    const gstin = String(gGstin(row) ?? '').trim().toUpperCase();
+    const email = String(gEmail(row) ?? '').trim();
+    const rawNotes = String(gNotes(row) ?? '').trim();
+    const notes = email && rawNotes ? `Email: ${email} · ${rawNotes}` : email ? `Email: ${email}` : rawNotes;
 
-    // Balance handling: Vyapar either has Receivable Balance + Payable Balance columns,
-    // OR a single Current/Opening Balance column + optional Balance Type ("To Receive" / "To Pay")
-    const recCell = pickCell(row, ['Receivable Balance', 'To Receive', 'Receivable']);
-    const payCell = pickCell(row, ['Payable Balance', 'To Pay', 'Payable']);
-    const balCell = pickCell(row, ['Current Balance', 'Balance', 'Opening Balance', 'Closing Balance']);
-    const balType = String(
-      pickCell(row, ['Balance Type', 'Receivable/Payable', 'Dr/Cr', 'Type']) ?? ''
-    ).toLowerCase();
+    const recCell = gRec(row);
+    const payCell = gPay(row);
+    const balCell = gBal(row);
+    const balType = String(gBalType(row) ?? '').toLowerCase();
 
     let currentBalance = 0;
     const recNum = parseVyaparNumber(recCell, 0);
@@ -821,14 +939,11 @@ export function parseVyaparPartyRows(
       }
     }
 
-    const openingCell = pickCell(row, ['Opening Balance']);
+    const openingCell = gOpening(row);
     const openingBalance =
       openingCell !== undefined ? round2(parseVyaparNumber(openingCell, currentBalance)) : currentBalance;
 
-    // Infer partyType
-    const rawType = String(
-      pickCell(row, ['Party Type', 'Party Group', 'Group', 'Category']) ?? ''
-    ).toLowerCase();
+    const rawType = String(gPartyType(row) ?? '').toLowerCase();
     const nameLower = name.toLowerCase();
 
     let partyType: PartyType = 'RETAIL';
@@ -862,7 +977,7 @@ export function parseVyaparPartyRows(
       notes,
       sourceFile,
     });
-  });
+  }
 
   return out;
 }
@@ -875,48 +990,55 @@ function makeInvoiceJoinKey(invoiceNo: string): string {
     .toUpperCase();
 }
 
-function parseItemDetailRows(rows: Record<string, unknown>[]): RawItemDetailRow[] {
+function parseItemDetailRows(
+  rows: Record<string, unknown>[],
+  knownHeaders?: string[],
+  dateCache: Map<string, string> = new Map(),
+  fallbackIso: string = new Date().toISOString()
+): RawItemDetailRow[] {
+  if (rows.length === 0) return [];
+  const picker = createFastColumnPicker(rows, knownHeaders);
+  const gItemName = picker.resolve(['Item Name', 'Item name', 'Product Name', 'Item']);
+  const gInvNo = picker.resolve([
+    'Invoice No.',
+    'Invoice No',
+    'Invoice No./Txn No.',
+    'Invoice No/Txn No',
+    'Ref No.',
+    'Ref No',
+    'Ref. No.',
+    'Bill No.',
+    'Bill No',
+    'Order No.',
+    'Order No',
+  ]);
+  const gQty = picker.resolve(['Quantity', 'Qty']);
+  const gUnitPrice = picker.resolve(['UnitPrice', 'Unit Price', 'Price/ Unit', 'Price/Unit', 'Sale Price', 'Rate', 'Price']);
+  const gMrp = picker.resolve(['MRP']);
+  const gDiscAmt = picker.resolve(['Discount Amount', 'Discount', 'Disc. Amount', 'Disc Amt']);
+  const gDiscPct = picker.resolve(['Discount %', 'Discount Percent', 'Disc %', 'Discount Percentage']);
+  const gAmount = picker.resolve(['Amount', 'Total', 'Line Total', 'Net Amount', 'Total Amount']);
+  const gCode = picker.resolve(['Item Code', 'Item code', 'Barcode', 'Code', 'SKU']);
+  const gSize = picker.resolve(['Size', 'Size Range', 'Description', 'Batch No']);
+  const gUnit = picker.resolve(['Unit', 'Base Unit']);
+  const gDate = picker.resolve(['Date', 'Invoice Date', 'Bill Date']);
+  const gParty = picker.resolve(['Party Name', 'Customer Name', 'Party']);
+  const gTxType = picker.resolve(['Transaction Type', 'Type']);
+
   const out: RawItemDetailRow[] = [];
-  rows.forEach((row) => {
-    const itemName = String(
-      pickCell(row, ['Item Name', 'Item name', 'Product Name', 'Item']) ?? ''
-    ).trim();
-    if (!itemName) return;
+  for (let i = 0; i < rows.length; i += 1) {
+    const row = rows[i];
+    const itemName = String(gItemName(row) ?? '').trim();
+    if (!itemName) continue;
 
-    const invoiceNo = String(
-      pickCell(row, [
-        'Invoice No.',
-        'Invoice No',
-        'Invoice No./Txn No.',
-        'Ref No.',
-        'Ref No',
-        'Ref. No.',
-        'Bill No.',
-        'Bill No',
-        'Order No.',
-        'Order No',
-      ]) ?? ''
-    )
-      .trim()
-      .replace(/^#/, '');
+    const invoiceNo = String(gInvNo(row) ?? '').trim().replace(/^#/, '');
+    if (!invoiceNo) continue;
 
-    if (!invoiceNo) return;
-
-    const qty = round2(parseVyaparNumber(pickCell(row, ['Quantity', 'Qty']), 1));
-    const unitPrice = round2(
-      parseVyaparNumber(
-        pickCell(row, ['UnitPrice', 'Unit Price', 'Price/ Unit', 'Price/Unit', 'Sale Price', 'Rate', 'Price'])
-      )
-    );
-    const mrp = round2(parseVyaparNumber(pickCell(row, ['MRP']), unitPrice));
-    const rawDiscAmt = parseVyaparNumber(
-      pickCell(row, ['Discount Amount', 'Discount', 'Disc. Amount', 'Disc Amt']),
-      0
-    );
-    const rawDiscPct = parseVyaparNumber(
-      pickCell(row, ['Discount %', 'Discount Percent', 'Disc %', 'Discount Percentage']),
-      0
-    );
+    const qty = round2(parseVyaparNumber(gQty(row), 1));
+    const unitPrice = round2(parseVyaparNumber(gUnitPrice(row)));
+    const mrp = round2(parseVyaparNumber(gMrp(row), unitPrice));
+    const rawDiscAmt = parseVyaparNumber(gDiscAmt(row), 0);
+    const rawDiscPct = parseVyaparNumber(gDiscPct(row), 0);
     const gross = round2(Math.abs(qty) * unitPrice);
 
     let discountAmount = round2(Math.abs(rawDiscAmt));
@@ -931,30 +1053,22 @@ function parseItemDetailRows(rows: Record<string, unknown>[]): RawItemDetailRow[
       }
     }
 
-    const explicitAmount = pickCell(row, ['Amount', 'Total', 'Line Total', 'Net Amount', 'Total Amount']);
+    const explicitAmount = gAmount(row);
     const computedLineTotal =
       explicitAmount !== undefined
         ? round2(parseVyaparNumber(explicitAmount, gross - discountAmount))
         : round2(Math.max(0, gross - discountAmount));
 
-    const barcode = String(
-      pickCell(row, ['Item Code', 'Item code', 'Barcode', 'Code', 'SKU']) ?? ''
-    )
-      .trim()
-      .toUpperCase();
-    const sizeRange = String(
-      pickCell(row, ['Size', 'Size Range', 'Description', 'Batch No']) ?? ''
-    ).trim();
-    const unit = String(pickCell(row, ['Unit', 'Base Unit']) ?? 'PCS')
-      .trim()
-      .toUpperCase();
+    const barcode = String(gCode(row) ?? '').trim().toUpperCase();
+    const sizeRange = String(gSize(row) ?? '').trim();
+    const unit = String(gUnit(row) ?? 'PCS').trim().toUpperCase();
 
     out.push({
       refKey: makeInvoiceJoinKey(invoiceNo),
       invoiceNo,
-      dateIso: parseVyaparDate(pickCell(row, ['Date', 'Invoice Date', 'Bill Date'])),
-      partyName: String(pickCell(row, ['Party Name', 'Customer Name', 'Party']) ?? '').trim(),
-      txType: String(pickCell(row, ['Transaction Type', 'Type']) ?? '').trim(),
+      dateIso: parseVyaparDateCached(gDate(row), dateCache, fallbackIso),
+      partyName: String(gParty(row) ?? '').trim(),
+      txType: String(gTxType(row) ?? '').trim(),
       barcode: barcode || itemName.slice(0, 10).replace(/\s+/g, '').toUpperCase(),
       itemName,
       sizeRange,
@@ -967,364 +1081,395 @@ function parseItemDetailRows(rows: Record<string, unknown>[]): RawItemDetailRow[
       discountAmount,
       lineTotal: computedLineTotal,
     });
-  });
+  }
 
   return out;
 }
 
-function buildSaleFromHeaderAndLines(
-  row: Record<string, unknown>,
-  idx: number,
+function buildSalesFromRows(
+  rows: Record<string, unknown>[],
+  knownHeaders: string[] | undefined,
   detailMap: Map<string, RawItemDetailRow[]>,
+  dateCache: Map<string, string>,
+  fallbackIso: string,
   sourceFile?: string
-): ParsedVyaparSale | null {
-  const txTypeRaw = String(
-    pickCell(row, ['Transaction Type', 'Type', 'Txn Type']) ?? 'Sale'
-  ).toLowerCase();
+): ParsedVyaparSale[] {
+  if (rows.length === 0) return [];
+  const picker = createFastColumnPicker(rows, knownHeaders);
+  const gTxType = picker.resolve(['Transaction Type', 'Type', 'Txn Type']);
+  const gInvNo = picker.resolve([
+    'Invoice No.',
+    'Invoice No',
+    'Invoice No./Txn No.',
+    'Invoice No/Txn No',
+    'Ref No.',
+    'Ref No',
+    'Ref. No.',
+    'Bill No.',
+    'Bill No',
+    'Order No.',
+    'Order No',
+  ]);
+  const gParty = picker.resolve(['Party Name', 'Customer Name', 'Party', 'Customer']);
+  const gMobile = picker.resolve([
+    'Party Phone No.',
+    'Party Phone No',
+    'Phone No.',
+    'Phone No',
+    'Phone Number',
+    'Mobile',
+    'Contact No.',
+  ]);
+  const gTotal = picker.resolve(['Total Amount', 'Total', 'Net Total', 'Amount', 'Grand Total']);
+  const gDate = picker.resolve(['Date', 'Invoice Date', 'Bill Date', 'Sale Date']);
+  const gReceived = picker.resolve([
+    'Received/Paid Amount',
+    'Received',
+    'Received/Paid',
+    'Paid Amount',
+    'Amount Received',
+  ]);
+  const gBalance = picker.resolve(['Balance Due', 'Balance', 'Due Amount']);
+  const gPayMode = picker.resolve(['Payment Type', 'Payment Mode', 'Mode']);
+  const gCashCol = picker.resolve(['Cash']);
+  const gCardCol = picker.resolve(['CARD SWIPE', 'Card', 'Card Swipe']);
+  const gGpayCol = picker.resolve(['GPAY', 'GPay']);
+  const gPhonePeCol = picker.resolve(['PHONEPE', 'PhonePe', 'UPI']);
+  const gRemarks = picker.resolve(['Description', 'Remarks', 'Notes']);
+  const gPricing = picker.resolve(['Pricing Mode', 'Price Type']);
+  const gHeaderDisc = picker.resolve(['Discount', 'Discount Amount', 'Total Discount']);
 
-  // Skip non-sale rows when called on mixed reports
-  if (
-    txTypeRaw &&
-    !txTypeRaw.includes('sale') &&
-    !txTypeRaw.includes('invoice') &&
-    !txTypeRaw.includes('credit note') &&
-    !txTypeRaw.includes('estimate')
-  ) {
-    return null;
-  }
+  const sales: ParsedVyaparSale[] = [];
 
-  const rawInvNo = String(
-    pickCell(row, [
-      'Invoice No.',
-      'Invoice No',
-      'Invoice No./Txn No.',
-      'Ref No.',
-      'Ref No',
-      'Ref. No.',
-      'Bill No.',
-      'Bill No',
-      'Order No.',
-      'Order No',
-    ]) ?? ''
-  )
-    .trim()
-    .replace(/^#/, '');
+  for (let idx = 0; idx < rows.length; idx += 1) {
+    const row = rows[idx];
+    const txTypeRaw = String(gTxType(row) ?? 'Sale').toLowerCase();
 
-  const rawParty = String(
-    pickCell(row, ['Party Name', 'Customer Name', 'Party', 'Customer']) ?? ''
-  ).trim();
-  const mobileFromCol = normalizeIndianMobile(
-    pickCell(row, [
-      'Party Phone No.',
-      'Party Phone No',
-      'Phone No.',
-      'Phone No',
-      'Phone Number',
-      'Mobile',
-      'Contact No.',
-    ])
-  );
-
-  // Vyapar frequently puts a 10-digit mobile directly in Party Name for walk-ins
-  const partyDigitsOnly = rawParty.replace(/\D/g, '');
-  const partyLooksLikeMobile =
-    partyDigitsOnly.length === 10 && rawParty.replace(/[\d\s+\-()]/g, '') === '';
-  const customerMobile = mobileFromCol || (partyLooksLikeMobile ? partyDigitsOnly : '');
-  const customerName = rawParty || customerMobile || 'Walk-in Customer';
-
-  const netTotal = round2(
-    Math.abs(
-      parseVyaparNumber(
-        pickCell(row, ['Total Amount', 'Total', 'Net Total', 'Amount', 'Grand Total'])
-      )
-    )
-  );
-  if (!rawInvNo && netTotal === 0 && !rawParty) return null;
-
-  const invoiceNo = rawInvNo || `VYP-S-${idx + 1}`;
-  const saleDate = parseVyaparDate(pickCell(row, ['Date', 'Invoice Date', 'Bill Date', 'Sale Date']));
-
-  const receivedCell = pickCell(row, ['Received', 'Received/Paid', 'Paid Amount', 'Amount Received']);
-  const balanceCell = pickCell(row, ['Balance', 'Balance Due', 'Due Amount']);
-
-  let amountReceived =
-    receivedCell !== undefined ? round2(Math.abs(parseVyaparNumber(receivedCell, 0))) : netTotal;
-  let balanceDue =
-    balanceCell !== undefined
-      ? round2(Math.max(0, parseVyaparNumber(balanceCell, 0)))
-      : round2(Math.max(0, netTotal - amountReceived));
-
-  if (receivedCell === undefined && balanceCell !== undefined) {
-    amountReceived = round2(Math.max(0, netTotal - balanceDue));
-  }
-
-  const paymentMode = normalizeVyaparPaymentMode(
-    pickCell(row, ['Payment Type', 'Payment Mode', 'Mode']),
-    amountReceived,
-    balanceDue
-  );
-
-  const docType: Sale['docType'] =
-    txTypeRaw.includes('return') || txTypeRaw.includes('credit note')
-      ? 'RETURN'
-      : txTypeRaw.includes('estimate') || txTypeRaw.includes('quotation')
-        ? 'ESTIMATE'
-        : 'SALE';
-
-  const remarks = String(
-    pickCell(row, ['Description', 'Remarks', 'Notes']) ?? ''
-  ).trim();
-
-  const pricingRaw = String(pickCell(row, ['Pricing Mode', 'Price Type']) ?? '').toUpperCase();
-  const pricingMode: PricingMode = pricingRaw.includes('WHOLESALE') ? 'WHOLESALE' : 'RETAIL';
-
-  const joinKey = makeInvoiceJoinKey(invoiceNo);
-  const matchedDetails = detailMap.get(joinKey) ?? [];
-
-  let items: SaleLineInput[];
-  let subtotal: number;
-  let itemDiscountTotal: number;
-  let billDiscountAmount: number;
-  let additionalCharges = 0;
-
-  if (matchedDetails.length > 0) {
-    items = matchedDetails.map((d) => ({
-      barcode: d.barcode,
-      itemName: d.itemName,
-      sizeRange: d.sizeRange,
-      qty: d.qty,
-      unit: d.unit,
-      unitPrice: d.unitPrice,
-      mrp: d.mrp,
-      discountValue: d.discountValue,
-      discountType: d.discountType,
-      discountAmount: d.discountAmount,
-      lineTotal: d.lineTotal,
-      purchasePriceSnapshot: 0,
-    }));
-    subtotal = round2(items.reduce((s, l) => s + l.qty * l.unitPrice, 0));
-    itemDiscountTotal = round2(items.reduce((s, l) => s + l.discountAmount, 0));
-    const linesSum = round2(items.reduce((s, l) => s + l.lineTotal, 0));
-    const diff = round2(linesSum - netTotal);
-    if (diff > 0.01) {
-      billDiscountAmount = diff;
-    } else if (diff < -0.01) {
-      billDiscountAmount = 0;
-      additionalCharges = round2(Math.abs(diff));
-    } else {
-      billDiscountAmount = 0;
+    if (
+      txTypeRaw &&
+      !txTypeRaw.includes('sale') &&
+      !txTypeRaw.includes('invoice') &&
+      !txTypeRaw.includes('credit note') &&
+      !txTypeRaw.includes('estimate')
+    ) {
+      continue;
     }
-  } else {
-    const headerDisc = round2(
-      Math.abs(parseVyaparNumber(pickCell(row, ['Discount', 'Discount Amount', 'Total Discount']), 0))
+
+    const rawInvNo = String(gInvNo(row) ?? '').trim().replace(/^#/, '');
+    const rawParty = String(gParty(row) ?? '').trim();
+    const mobileFromCol = normalizeIndianMobile(gMobile(row));
+
+    const partyDigitsOnly = rawParty.replace(/\D/g, '');
+    const partyLooksLikeMobile =
+      partyDigitsOnly.length === 10 && rawParty.replace(/[\d\s+\-()]/g, '') === '';
+    const customerMobile = mobileFromCol || (partyLooksLikeMobile ? partyDigitsOnly : '');
+    const customerName = rawParty || customerMobile || 'Walk-in Customer';
+
+    const netTotal = round2(Math.abs(parseVyaparNumber(gTotal(row))));
+    if (!rawInvNo && netTotal === 0 && !rawParty) continue;
+
+    const invoiceNo = rawInvNo || `VYP-S-${idx + 1}`;
+    const saleDate = parseVyaparDateCached(gDate(row), dateCache, fallbackIso);
+
+    const receivedCell = gReceived(row);
+    const balanceCell = gBalance(row);
+
+    let amountReceived =
+      receivedCell !== undefined ? round2(Math.abs(parseVyaparNumber(receivedCell, 0))) : netTotal;
+    const balanceDue =
+      balanceCell !== undefined
+        ? round2(Math.max(0, parseVyaparNumber(balanceCell, 0)))
+        : round2(Math.max(0, netTotal - amountReceived));
+
+    if (receivedCell === undefined && balanceCell !== undefined) {
+      amountReceived = round2(Math.max(0, netTotal - balanceDue));
+    }
+
+    const cashSplit = round2(Math.max(0, parseVyaparNumber(gCashCol(row), 0)));
+    const cardSplit = round2(Math.max(0, parseVyaparNumber(gCardCol(row), 0)));
+    const upiSplit = round2(
+      Math.max(0, parseVyaparNumber(gGpayCol(row), 0)) +
+        Math.max(0, parseVyaparNumber(gPhonePeCol(row), 0))
     );
-    subtotal = round2(netTotal + headerDisc);
-    itemDiscountTotal = 0;
-    billDiscountAmount = headerDisc;
-    items = [
-      {
-        barcode: 'VYAPAR',
-        itemName: `Vyapar Bill #${invoiceNo} Items`,
-        sizeRange: '',
-        qty: 1,
-        unit: 'PCS',
-        unitPrice: subtotal,
-        mrp: subtotal,
-        discountValue: 0,
-        discountType: 'FLAT',
-        discountAmount: 0,
-        lineTotal: subtotal,
-        purchasePriceSnapshot: 0,
-      },
-    ];
-  }
+    const splitList: Sale['paymentSplit'] = [];
+    if (cashSplit > 0) splitList.push({ mode: 'CASH', amount: cashSplit });
+    if (cardSplit > 0) splitList.push({ mode: 'CARD', amount: cardSplit });
+    if (upiSplit > 0) splitList.push({ mode: 'PHONEPE', amount: upiSplit });
 
-  return {
-    docType,
-    invoiceNo,
-    saleDate,
-    customerName,
-    customerMobile,
-    pricingMode,
-    subtotal,
-    itemDiscountTotal,
-    billDiscountValue: billDiscountAmount,
-    billDiscountType: 'FLAT',
-    billDiscountAmount,
-    additionalCharges,
-    netTotal: netTotal || round2(Math.max(0, subtotal - itemDiscountTotal - billDiscountAmount + additionalCharges)),
-    amountReceived,
-    balanceDue,
-    paymentMode,
-    paymentSplit: [],
-    remarks,
-    items,
-    sourceFile,
-  };
-}
+    const paymentMode: PaymentMode =
+      splitList.length > 1
+        ? 'SPLIT'
+        : normalizeVyaparPaymentMode(gPayMode(row), amountReceived, balanceDue);
 
-function buildPurchaseFromHeaderAndLines(
-  row: Record<string, unknown>,
-  idx: number,
-  detailMap: Map<string, RawItemDetailRow[]>,
-  sourceFile?: string
-): ParsedVyaparPurchase | null {
-  const txTypeRaw = String(
-    pickCell(row, ['Transaction Type', 'Type', 'Txn Type']) ?? 'Purchase'
-  ).toLowerCase();
-  if (txTypeRaw && !txTypeRaw.includes('purchase') && !txTypeRaw.includes('debit note')) {
-    return null;
-  }
+    const docType: Sale['docType'] =
+      txTypeRaw.includes('return') || txTypeRaw.includes('credit note')
+        ? 'RETURN'
+        : txTypeRaw.includes('estimate') || txTypeRaw.includes('quotation')
+          ? 'ESTIMATE'
+          : 'SALE';
 
-  const rawBillNo = String(
-    pickCell(row, [
-      'Bill No.',
-      'Bill No',
-      'Invoice No.',
-      'Invoice No',
-      'Ref No.',
-      'Ref No',
-      'Ref. No.',
-      'Purchase No',
-    ]) ?? ''
-  )
-    .trim()
-    .replace(/^#/, '');
+    const remarks = String(gRemarks(row) ?? '').trim();
+    const pricingRaw = String(gPricing(row) ?? '').toUpperCase();
+    const pricingMode: PricingMode = pricingRaw.includes('WHOLESALE') ? 'WHOLESALE' : 'RETAIL';
 
-  const supplierName = String(
-    pickCell(row, ['Party Name', 'Supplier Name', 'Supplier', 'Party']) ?? ''
-  ).trim();
-  const totalAmount = round2(
-    Math.abs(
-      parseVyaparNumber(
-        pickCell(row, ['Total Amount', 'Total', 'Amount', 'Grand Total'])
-      )
-    )
-  );
-  if (!rawBillNo && totalAmount === 0 && !supplierName) return null;
+    const joinKey = makeInvoiceJoinKey(invoiceNo);
+    const matchedDetails = detailMap.get(joinKey) ?? [];
 
-  const purchaseNo = rawBillNo || `VYP-P-${idx + 1}`;
-  const purchaseDate = parseVyaparDate(
-    pickCell(row, ['Date', 'Purchase Date', 'Bill Date', 'Invoice Date'])
-  );
+    let items: SaleLineInput[];
+    let subtotal: number;
+    let itemDiscountTotal: number;
+    let billDiscountAmount: number;
+    let additionalCharges = 0;
 
-  const paidCell = pickCell(row, ['Paid', 'Received/Paid', 'Amount Paid', 'Paid Amount']);
-  const balCell = pickCell(row, ['Balance', 'Balance Due', 'Due Amount']);
-
-  let amountPaid =
-    paidCell !== undefined ? round2(Math.abs(parseVyaparNumber(paidCell, 0))) : totalAmount;
-  let balanceDue =
-    balCell !== undefined
-      ? round2(Math.max(0, parseVyaparNumber(balCell, 0)))
-      : round2(Math.max(0, totalAmount - amountPaid));
-  if (paidCell === undefined && balCell !== undefined) {
-    amountPaid = round2(Math.max(0, totalAmount - balanceDue));
-  }
-
-  const rawMode = normalizeVyaparPaymentMode(
-    pickCell(row, ['Payment Type', 'Payment Mode', 'Mode']),
-    amountPaid,
-    balanceDue
-  );
-  const paymentMode: Exclude<PaymentMode, 'SPLIT'> = rawMode === 'SPLIT' ? 'CASH' : rawMode;
-  const notes = String(pickCell(row, ['Description', 'Notes', 'Remarks']) ?? '').trim();
-
-  const matchedDetails = detailMap.get(makeInvoiceJoinKey(purchaseNo)) ?? [];
-  const items: PurchaseLineInput[] =
-    matchedDetails.length > 0
-      ? matchedDetails.map((d) => ({
+    if (matchedDetails.length > 0) {
+      items = new Array(matchedDetails.length);
+      let sub = 0;
+      let discTot = 0;
+      let linesSum = 0;
+      for (let j = 0; j < matchedDetails.length; j += 1) {
+        const d = matchedDetails[j];
+        items[j] = {
           barcode: d.barcode,
           itemName: d.itemName,
           sizeRange: d.sizeRange,
           qty: d.qty,
           unit: d.unit,
-          purchaseRate: d.unitPrice,
-          retailPriceSnapshot: d.mrp || d.unitPrice,
-          wholesalePriceSnapshot: 0,
+          unitPrice: d.unitPrice,
+          mrp: d.mrp,
+          discountValue: d.discountValue,
+          discountType: d.discountType,
+          discountAmount: d.discountAmount,
           lineTotal: d.lineTotal,
-        }))
-      : [
-          {
-            barcode: 'VYAPAR-PUR',
-            itemName: `Vyapar Purchase #${purchaseNo} Items`,
-            sizeRange: '',
-            qty: 1,
-            unit: 'PCS',
-            purchaseRate: totalAmount,
-            retailPriceSnapshot: 0,
-            wholesalePriceSnapshot: 0,
-            lineTotal: totalAmount,
-          },
-        ];
+          purchasePriceSnapshot: 0,
+        };
+        sub += d.qty * d.unitPrice;
+        discTot += d.discountAmount;
+        linesSum += d.lineTotal;
+      }
+      subtotal = round2(sub);
+      itemDiscountTotal = round2(discTot);
+      const diff = round2(round2(linesSum) - netTotal);
+      if (diff > 0.01) {
+        billDiscountAmount = diff;
+      } else if (diff < -0.01) {
+        billDiscountAmount = 0;
+        additionalCharges = round2(Math.abs(diff));
+      } else {
+        billDiscountAmount = 0;
+      }
+    } else {
+      const headerDisc = round2(Math.abs(parseVyaparNumber(gHeaderDisc(row), 0)));
+      subtotal = round2(netTotal + headerDisc);
+      itemDiscountTotal = 0;
+      billDiscountAmount = headerDisc;
+      items = [
+        {
+          barcode: 'VYAPAR',
+          itemName: `Vyapar Bill #${invoiceNo} Items`,
+          sizeRange: '',
+          qty: 1,
+          unit: 'PCS',
+          unitPrice: subtotal,
+          mrp: subtotal,
+          discountValue: 0,
+          discountType: 'FLAT',
+          discountAmount: 0,
+          lineTotal: subtotal,
+          purchasePriceSnapshot: 0,
+        },
+      ];
+    }
 
-  return {
-    purchaseNo,
-    supplierBillNo: rawBillNo,
-    purchaseDate,
-    supplierName: supplierName || 'Vyapar Supplier',
-    totalAmount,
-    amountPaid,
-    balanceDue,
-    paymentMode,
-    notes,
-    items,
-    sourceFile,
-  };
-}
-
-function buildPaymentFromRow(
-  row: Record<string, unknown>,
-  sheetName: string,
-  sourceFile?: string
-): ParsedVyaparPayment | null {
-  const txTypeRaw = String(
-    pickCell(row, ['Transaction Type', 'Type', 'Txn Type', 'Payment Type']) ?? sheetName
-  ).toLowerCase();
-
-  let paymentType: PaymentRecord['paymentType'];
-  if (txTypeRaw.includes('payment-out') || txTypeRaw.includes('payment out') || txTypeRaw.includes('paid')) {
-    paymentType = 'PAYMENT_OUT';
-  } else if (txTypeRaw.includes('payment-in') || txTypeRaw.includes('payment in') || txTypeRaw.includes('receipt')) {
-    paymentType = 'PAYMENT_IN';
-  } else if (txTypeRaw.includes('transfer')) {
-    paymentType = 'TRANSFER';
-  } else {
-    return null;
+    sales.push({
+      docType,
+      invoiceNo,
+      saleDate,
+      customerName,
+      customerMobile,
+      pricingMode,
+      subtotal,
+      itemDiscountTotal,
+      billDiscountValue: billDiscountAmount,
+      billDiscountType: 'FLAT',
+      billDiscountAmount,
+      additionalCharges,
+      netTotal: netTotal || round2(Math.max(0, subtotal - itemDiscountTotal - billDiscountAmount + additionalCharges)),
+      amountReceived,
+      balanceDue,
+      paymentMode,
+      paymentSplit: splitList.length > 1 ? splitList : [],
+      remarks,
+      items,
+      sourceFile,
+    });
   }
 
-  const amount = round2(
-    Math.abs(
-      parseVyaparNumber(
-        pickCell(row, ['Received', 'Paid', 'Received/Paid', 'Total Amount', 'Total', 'Amount'])
-      )
-    )
-  );
-  if (amount <= 0) return null;
+  return sales;
+}
 
-  const partyName = String(
-    pickCell(row, ['Party Name', 'Customer Name', 'Supplier Name', 'Party']) ?? 'Walk-in Customer'
-  ).trim();
-  const paymentDate = parseVyaparDate(pickCell(row, ['Date', 'Payment Date']));
-  const mode = normalizeVyaparPaymentMode(
-    pickCell(row, ['Payment Mode', 'Payment Type', 'Mode']),
-    amount,
-    0
-  );
-  const refNo = String(
-    pickCell(row, ['Receipt No', 'Ref No.', 'Ref No', 'Invoice No.', 'Invoice No']) ?? ''
-  ).trim();
-  const desc = String(pickCell(row, ['Description', 'Notes', 'Remarks']) ?? '').trim();
-  const notes = [refNo ? `Ref #${refNo}` : '', desc].filter(Boolean).join(' · ');
+function buildPurchasesFromRows(
+  rows: Record<string, unknown>[],
+  knownHeaders: string[] | undefined,
+  detailMap: Map<string, RawItemDetailRow[]>,
+  dateCache: Map<string, string>,
+  fallbackIso: string,
+  sourceFile?: string
+): ParsedVyaparPurchase[] {
+  if (rows.length === 0) return [];
+  const picker = createFastColumnPicker(rows, knownHeaders);
+  const gTxType = picker.resolve(['Transaction Type', 'Type', 'Txn Type']);
+  const gBillNo = picker.resolve([
+    'Bill No.',
+    'Bill No',
+    'Invoice No.',
+    'Invoice No',
+    'Invoice No./Txn No.',
+    'Ref No.',
+    'Ref No',
+    'Ref. No.',
+    'Purchase No',
+  ]);
+  const gSupplier = picker.resolve(['Party Name', 'Supplier Name', 'Supplier', 'Party']);
+  const gTotal = picker.resolve(['Total Amount', 'Total', 'Amount', 'Grand Total']);
+  const gDate = picker.resolve(['Date', 'Purchase Date', 'Bill Date', 'Invoice Date']);
+  const gPaid = picker.resolve(['Paid', 'Received/Paid', 'Received/Paid Amount', 'Amount Paid', 'Paid Amount']);
+  const gBalance = picker.resolve(['Balance Due', 'Balance', 'Due Amount']);
+  const gPayMode = picker.resolve(['Payment Type', 'Payment Mode', 'Mode']);
+  const gNotes = picker.resolve(['Description', 'Notes', 'Remarks']);
 
-  return {
-    paymentType,
-    paymentDate,
-    partyName,
-    amount,
-    mode,
-    notes,
-    sourceFile,
-  };
+  const out: ParsedVyaparPurchase[] = [];
+  for (let idx = 0; idx < rows.length; idx += 1) {
+    const row = rows[idx];
+    const txTypeRaw = String(gTxType(row) ?? 'Purchase').toLowerCase();
+    if (txTypeRaw && !txTypeRaw.includes('purchase') && !txTypeRaw.includes('debit note')) {
+      continue;
+    }
+
+    const rawBillNo = String(gBillNo(row) ?? '').trim().replace(/^#/, '');
+    const supplierName = String(gSupplier(row) ?? '').trim();
+    const totalAmount = round2(Math.abs(parseVyaparNumber(gTotal(row))));
+    if (!rawBillNo && totalAmount === 0 && !supplierName) continue;
+
+    const purchaseNo = rawBillNo || `VYP-P-${idx + 1}`;
+    const purchaseDate = parseVyaparDateCached(gDate(row), dateCache, fallbackIso);
+
+    const paidCell = gPaid(row);
+    const balCell = gBalance(row);
+
+    let amountPaid =
+      paidCell !== undefined ? round2(Math.abs(parseVyaparNumber(paidCell, 0))) : totalAmount;
+    const balanceDue =
+      balCell !== undefined
+        ? round2(Math.max(0, parseVyaparNumber(balCell, 0)))
+        : round2(Math.max(0, totalAmount - amountPaid));
+    if (paidCell === undefined && balCell !== undefined) {
+      amountPaid = round2(Math.max(0, totalAmount - balanceDue));
+    }
+
+    const rawMode = normalizeVyaparPaymentMode(gPayMode(row), amountPaid, balanceDue);
+    const paymentMode: Exclude<PaymentMode, 'SPLIT'> = rawMode === 'SPLIT' ? 'CASH' : rawMode;
+    const notes = String(gNotes(row) ?? '').trim();
+
+    const matchedDetails = detailMap.get(makeInvoiceJoinKey(purchaseNo)) ?? [];
+    const items: PurchaseLineInput[] =
+      matchedDetails.length > 0
+        ? matchedDetails.map((d) => ({
+            barcode: d.barcode,
+            itemName: d.itemName,
+            sizeRange: d.sizeRange,
+            qty: d.qty,
+            unit: d.unit,
+            purchaseRate: d.unitPrice,
+            retailPriceSnapshot: d.mrp || d.unitPrice,
+            wholesalePriceSnapshot: 0,
+            lineTotal: d.lineTotal,
+          }))
+        : [
+            {
+              barcode: 'VYAPAR-PUR',
+              itemName: `Vyapar Purchase #${purchaseNo} Items`,
+              sizeRange: '',
+              qty: 1,
+              unit: 'PCS',
+              purchaseRate: totalAmount,
+              retailPriceSnapshot: 0,
+              wholesalePriceSnapshot: 0,
+              lineTotal: totalAmount,
+            },
+          ];
+
+    out.push({
+      purchaseNo,
+      supplierBillNo: rawBillNo,
+      purchaseDate,
+      supplierName: supplierName || 'Vyapar Supplier',
+      totalAmount,
+      amountPaid,
+      balanceDue,
+      paymentMode,
+      notes,
+      items,
+      sourceFile,
+    });
+  }
+  return out;
+}
+
+function buildPaymentsFromRows(
+  rows: Record<string, unknown>[],
+  knownHeaders: string[] | undefined,
+  sheetName: string,
+  dateCache: Map<string, string>,
+  fallbackIso: string,
+  sourceFile?: string
+): ParsedVyaparPayment[] {
+  if (rows.length === 0) return [];
+  const picker = createFastColumnPicker(rows, knownHeaders);
+  const gTxType = picker.resolve(['Transaction Type', 'Type', 'Txn Type', 'Payment Type']);
+  const gAmt = picker.resolve(['Received', 'Paid', 'Received/Paid', 'Received/Paid Amount', 'Total Amount', 'Total', 'Amount']);
+  const gParty = picker.resolve(['Party Name', 'Customer Name', 'Supplier Name', 'Party']);
+  const gDate = picker.resolve(['Date', 'Payment Date']);
+  const gMode = picker.resolve(['Payment Mode', 'Payment Type', 'Mode']);
+  const gRef = picker.resolve(['Receipt No', 'Ref No.', 'Ref No', 'Invoice No.', 'Invoice No']);
+  const gDesc = picker.resolve(['Description', 'Notes', 'Remarks']);
+
+  const out: ParsedVyaparPayment[] = [];
+  for (let i = 0; i < rows.length; i += 1) {
+    const row = rows[i];
+    const txTypeRaw = String(gTxType(row) ?? sheetName).toLowerCase();
+
+    let paymentType: PaymentRecord['paymentType'];
+    if (txTypeRaw.includes('payment-out') || txTypeRaw.includes('payment out') || txTypeRaw.includes('paid')) {
+      paymentType = 'PAYMENT_OUT';
+    } else if (txTypeRaw.includes('payment-in') || txTypeRaw.includes('payment in') || txTypeRaw.includes('receipt')) {
+      paymentType = 'PAYMENT_IN';
+    } else if (txTypeRaw.includes('transfer')) {
+      paymentType = 'TRANSFER';
+    } else {
+      continue;
+    }
+
+    const amount = round2(Math.abs(parseVyaparNumber(gAmt(row))));
+    if (amount <= 0) continue;
+
+    const partyName = String(gParty(row) ?? 'Walk-in Customer').trim();
+    const paymentDate = parseVyaparDateCached(gDate(row), dateCache, fallbackIso);
+    const mode = normalizeVyaparPaymentMode(gMode(row), amount, 0);
+    const refNo = String(gRef(row) ?? '').trim();
+    const desc = String(gDesc(row) ?? '').trim();
+    const notes = refNo && desc ? `Ref #${refNo} · ${desc}` : refNo ? `Ref #${refNo}` : desc;
+
+    out.push({
+      paymentType,
+      paymentDate,
+      partyName,
+      amount,
+      mode,
+      notes,
+      sourceFile,
+    });
+  }
+  return out;
 }
 
 /**
@@ -1337,18 +1482,27 @@ export function parseVyaparWorkbooks(
 ): ParsedVyaparBundle {
   const items: ParsedVyaparItem[] = [];
   const parties: ParsedVyaparParty[] = [];
-  const rawSaleHeaderBatches: Array<{ rows: Record<string, unknown>[]; fileName: string }> = [];
-  const rawPurchaseHeaderBatches: Array<{ rows: Record<string, unknown>[]; fileName: string }> = [];
+  const rawSaleHeaderBatches: Array<{ rows: Record<string, unknown>[]; headers: string[]; fileName: string }> = [];
+  const rawPurchaseHeaderBatches: Array<{ rows: Record<string, unknown>[]; headers: string[]; fileName: string }> = [];
   const saleDetailRows: RawItemDetailRow[] = [];
   const purchaseDetailRows: RawItemDetailRow[] = [];
   const payments: ParsedVyaparPayment[] = [];
   const sheets: ParsedSheetReport[] = [];
   const warnings: string[] = [];
+  const dateCache = new Map<string, string>();
+  const fallbackIso = new Date().toISOString();
 
   for (const file of files) {
     let wb: XLSX.WorkBook;
     try {
-      wb = XLSX.read(file.data, { type: 'array', cellDates: false });
+      wb = XLSX.read(file.data, {
+        type: 'array',
+        cellDates: false,
+        cellStyles: false,
+        cellHTML: false,
+        cellNF: false,
+        bookVBA: false,
+      });
     } catch (err) {
       warnings.push(
         `Could not read "${file.fileName}": ${err instanceof Error ? err.message : 'Unsupported file'}`
@@ -1380,31 +1534,23 @@ export function parseVyaparWorkbooks(
       const sheetWarnings: string[] = [];
 
       if (detectedKind === 'ITEMS') {
-        const parsed = parseVyaparItemRows(rows, file.fileName);
-        items.push(...parsed);
+        items.push(...parseVyaparItemRows(rows, file.fileName, headers));
       } else if (detectedKind === 'PARTIES') {
-        const parsed = parseVyaparPartyRows(rows, file.fileName);
-        parties.push(...parsed);
+        parties.push(...parseVyaparPartyRows(rows, file.fileName, headers));
       } else if (detectedKind === 'SALE_ITEM_DETAILS') {
-        saleDetailRows.push(...parseItemDetailRows(rows));
+        saleDetailRows.push(...parseItemDetailRows(rows, headers, dateCache, fallbackIso));
       } else if (detectedKind === 'PURCHASE_ITEM_DETAILS') {
-        purchaseDetailRows.push(...parseItemDetailRows(rows));
+        purchaseDetailRows.push(...parseItemDetailRows(rows, headers, dateCache, fallbackIso));
       } else if (detectedKind === 'SALES') {
-        rawSaleHeaderBatches.push({ rows, fileName: file.fileName });
+        rawSaleHeaderBatches.push({ rows, headers, fileName: file.fileName });
       } else if (detectedKind === 'PURCHASES') {
-        rawPurchaseHeaderBatches.push({ rows, fileName: file.fileName });
+        rawPurchaseHeaderBatches.push({ rows, headers, fileName: file.fileName });
       } else if (detectedKind === 'PAYMENTS') {
-        rows.forEach((r) => {
-          const p = buildPaymentFromRow(r, sheetName, file.fileName);
-          if (p) payments.push(p);
-        });
+        payments.push(...buildPaymentsFromRows(rows, headers, sheetName, dateCache, fallbackIso, file.fileName));
       } else if (detectedKind === 'ALL_TRANSACTIONS') {
-        rawSaleHeaderBatches.push({ rows, fileName: file.fileName });
-        rawPurchaseHeaderBatches.push({ rows, fileName: file.fileName });
-        rows.forEach((r) => {
-          const p = buildPaymentFromRow(r, sheetName, file.fileName);
-          if (p) payments.push(p);
-        });
+        rawSaleHeaderBatches.push({ rows, headers, fileName: file.fileName });
+        rawPurchaseHeaderBatches.push({ rows, headers, fileName: file.fileName });
+        payments.push(...buildPaymentsFromRows(rows, headers, sheetName, dateCache, fallbackIso, file.fileName));
       } else {
         sheetWarnings.push(
           `Could not auto-detect Vyapar data type for sheet "${sheetName}". Ensure column headers like Item Name, Party Name, or Invoice No. are present.`
@@ -1423,35 +1569,198 @@ export function parseVyaparWorkbooks(
     }
   }
 
-  // Group item details by normalized invoice/bill number
+  return finalizeParsedBundle(
+    items,
+    parties,
+    rawSaleHeaderBatches,
+    rawPurchaseHeaderBatches,
+    saleDetailRows,
+    purchaseDetailRows,
+    payments,
+    sheets,
+    warnings,
+    dateCache,
+    fallbackIso
+  );
+}
+
+/**
+ * Asynchronous, event-loop-yielding version of parseVyaparWorkbooks for UI uploads so
+ * large 10k+ row Excel files never freeze the browser tab and can show live progress.
+ */
+export async function parseVyaparWorkbooksAsync(
+  files: Array<{ fileName: string; data: ArrayBuffer | Uint8Array; forceKind?: VyaparSheetKind }>,
+  onProgress?: (label: string) => void
+): Promise<ParsedVyaparBundle> {
+  const yieldFrame = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+  const items: ParsedVyaparItem[] = [];
+  const parties: ParsedVyaparParty[] = [];
+  const rawSaleHeaderBatches: Array<{ rows: Record<string, unknown>[]; headers: string[]; fileName: string }> = [];
+  const rawPurchaseHeaderBatches: Array<{ rows: Record<string, unknown>[]; headers: string[]; fileName: string }> = [];
+  const saleDetailRows: RawItemDetailRow[] = [];
+  const purchaseDetailRows: RawItemDetailRow[] = [];
+  const payments: ParsedVyaparPayment[] = [];
+  const sheets: ParsedSheetReport[] = [];
+  const warnings: string[] = [];
+  const dateCache = new Map<string, string>();
+  const fallbackIso = new Date().toISOString();
+
+  for (let fIdx = 0; fIdx < files.length; fIdx += 1) {
+    const file = files[fIdx];
+    onProgress?.(`Reading ${file.fileName} (${fIdx + 1}/${files.length})...`);
+    await yieldFrame();
+
+    let wb: XLSX.WorkBook;
+    try {
+      wb = XLSX.read(file.data, {
+        type: 'array',
+        cellDates: false,
+        cellStyles: false,
+        cellHTML: false,
+        cellNF: false,
+        bookVBA: false,
+      });
+    } catch (err) {
+      warnings.push(
+        `Could not read "${file.fileName}": ${err instanceof Error ? err.message : 'Unsupported file'}`
+      );
+      continue;
+    }
+
+    for (let sIdx = 0; sIdx < wb.SheetNames.length; sIdx += 1) {
+      const sheetName = wb.SheetNames[sIdx];
+      const sheet = wb.Sheets[sheetName];
+      if (!sheet) continue;
+
+      onProgress?.(`Extracting ${file.fileName} → ${sheetName}...`);
+      await yieldFrame();
+
+      const { headers, rows, headerRowIndex } = extractSheetTable(sheet);
+      if (rows.length === 0) {
+        sheets.push({
+          fileName: file.fileName,
+          sheetName,
+          detectedKind: 'UNKNOWN',
+          rowCount: 0,
+          headerRowIndex,
+          warnings: ['Sheet has no data rows'],
+        });
+        continue;
+      }
+
+      const detectedKind =
+        file.forceKind && wb.SheetNames.length === 1
+          ? file.forceKind
+          : classifyVyaparSheet(sheetName, headers, rows);
+
+      const sheetWarnings: string[] = [];
+      onProgress?.(`Parsing ${rows.length.toLocaleString()} rows in ${sheetName}...`);
+      await yieldFrame();
+
+      if (detectedKind === 'ITEMS') {
+        items.push(...parseVyaparItemRows(rows, file.fileName, headers));
+      } else if (detectedKind === 'PARTIES') {
+        parties.push(...parseVyaparPartyRows(rows, file.fileName, headers));
+      } else if (detectedKind === 'SALE_ITEM_DETAILS') {
+        saleDetailRows.push(...parseItemDetailRows(rows, headers, dateCache, fallbackIso));
+      } else if (detectedKind === 'PURCHASE_ITEM_DETAILS') {
+        purchaseDetailRows.push(...parseItemDetailRows(rows, headers, dateCache, fallbackIso));
+      } else if (detectedKind === 'SALES') {
+        rawSaleHeaderBatches.push({ rows, headers, fileName: file.fileName });
+      } else if (detectedKind === 'PURCHASES') {
+        rawPurchaseHeaderBatches.push({ rows, headers, fileName: file.fileName });
+      } else if (detectedKind === 'PAYMENTS') {
+        payments.push(...buildPaymentsFromRows(rows, headers, sheetName, dateCache, fallbackIso, file.fileName));
+      } else if (detectedKind === 'ALL_TRANSACTIONS') {
+        rawSaleHeaderBatches.push({ rows, headers, fileName: file.fileName });
+        rawPurchaseHeaderBatches.push({ rows, headers, fileName: file.fileName });
+        payments.push(...buildPaymentsFromRows(rows, headers, sheetName, dateCache, fallbackIso, file.fileName));
+      } else {
+        sheetWarnings.push(
+          `Could not auto-detect Vyapar data type for sheet "${sheetName}". Ensure column headers like Item Name, Party Name, or Invoice No. are present.`
+        );
+        warnings.push(`${file.fileName} (${sheetName}): unrecognized columns`);
+      }
+
+      sheets.push({
+        fileName: file.fileName,
+        sheetName,
+        detectedKind,
+        rowCount: rows.length,
+        headerRowIndex,
+        warnings: sheetWarnings,
+      });
+    }
+  }
+
+  onProgress?.('Linking invoices and item line details...');
+  await yieldFrame();
+
+  return finalizeParsedBundle(
+    items,
+    parties,
+    rawSaleHeaderBatches,
+    rawPurchaseHeaderBatches,
+    saleDetailRows,
+    purchaseDetailRows,
+    payments,
+    sheets,
+    warnings,
+    dateCache,
+    fallbackIso
+  );
+}
+
+function finalizeParsedBundle(
+  items: ParsedVyaparItem[],
+  parties: ParsedVyaparParty[],
+  rawSaleHeaderBatches: Array<{ rows: Record<string, unknown>[]; headers: string[]; fileName: string }>,
+  rawPurchaseHeaderBatches: Array<{ rows: Record<string, unknown>[]; headers: string[]; fileName: string }>,
+  saleDetailRows: RawItemDetailRow[],
+  purchaseDetailRows: RawItemDetailRow[],
+  payments: ParsedVyaparPayment[],
+  sheets: ParsedSheetReport[],
+  warnings: string[],
+  dateCache: Map<string, string>,
+  fallbackIso: string
+): ParsedVyaparBundle {
   const saleDetailMap = new Map<string, RawItemDetailRow[]>();
-  for (const d of saleDetailRows) {
-    const arr = saleDetailMap.get(d.refKey) ?? [];
-    arr.push(d);
-    saleDetailMap.set(d.refKey, arr);
+  for (let i = 0; i < saleDetailRows.length; i += 1) {
+    const d = saleDetailRows[i];
+    const arr = saleDetailMap.get(d.refKey);
+    if (arr) arr.push(d);
+    else saleDetailMap.set(d.refKey, [d]);
   }
 
   const purchaseDetailMap = new Map<string, RawItemDetailRow[]>();
-  for (const d of purchaseDetailRows) {
-    const arr = purchaseDetailMap.get(d.refKey) ?? [];
-    arr.push(d);
-    purchaseDetailMap.set(d.refKey, arr);
+  for (let i = 0; i < purchaseDetailRows.length; i += 1) {
+    const d = purchaseDetailRows[i];
+    const arr = purchaseDetailMap.get(d.refKey);
+    if (arr) arr.push(d);
+    else purchaseDetailMap.set(d.refKey, [d]);
   }
 
   const sales: ParsedVyaparSale[] = [];
   const seenSaleKeys = new Set<string>();
 
-  for (const batch of rawSaleHeaderBatches) {
-    batch.rows.forEach((row, idx) => {
-      const built = buildSaleFromHeaderAndLines(row, idx, saleDetailMap, batch.fileName);
-      if (built) {
-        sales.push(built);
-        seenSaleKeys.add(makeInvoiceJoinKey(built.invoiceNo));
-      }
-    });
+  for (let i = 0; i < rawSaleHeaderBatches.length; i += 1) {
+    const batch = rawSaleHeaderBatches[i];
+    const batchSales = buildSalesFromRows(
+      batch.rows,
+      batch.headers,
+      saleDetailMap,
+      dateCache,
+      fallbackIso,
+      batch.fileName
+    );
+    for (let j = 0; j < batchSales.length; j += 1) {
+      const built = batchSales[j];
+      sales.push(built);
+      seenSaleKeys.add(makeInvoiceJoinKey(built.invoiceNo));
+    }
   }
 
-  // Support flat item-wise Sale Report (when user uploaded ONLY Item Details without a header sheet)
   for (const [refKey, lines] of saleDetailMap.entries()) {
     if (seenSaleKeys.has(refKey)) continue;
     const first = lines[0];
@@ -1499,14 +1808,21 @@ export function parseVyaparWorkbooks(
 
   const purchases: ParsedVyaparPurchase[] = [];
   const seenPurchaseKeys = new Set<string>();
-  for (const batch of rawPurchaseHeaderBatches) {
-    batch.rows.forEach((row, idx) => {
-      const built = buildPurchaseFromHeaderAndLines(row, idx, purchaseDetailMap, batch.fileName);
-      if (built) {
-        purchases.push(built);
-        seenPurchaseKeys.add(makeInvoiceJoinKey(built.purchaseNo));
-      }
-    });
+  for (let i = 0; i < rawPurchaseHeaderBatches.length; i += 1) {
+    const batch = rawPurchaseHeaderBatches[i];
+    const batchPurchases = buildPurchasesFromRows(
+      batch.rows,
+      batch.headers,
+      purchaseDetailMap,
+      dateCache,
+      fallbackIso,
+      batch.fileName
+    );
+    for (let j = 0; j < batchPurchases.length; j += 1) {
+      const built = batchPurchases[j];
+      purchases.push(built);
+      seenPurchaseKeys.add(makeInvoiceJoinKey(built.purchaseNo));
+    }
   }
 
   for (const [refKey, lines] of purchaseDetailMap.entries()) {
@@ -1608,16 +1924,26 @@ export function applyVyaparMigrationToSnapshot(
     payments: { added: 0, updated: 0, skipped: 0 },
   };
 
+  // Build O(1) lookup indices to eliminate quadratic N*M scans on 10k+ row migrations
+  const partyIdxByMobile = new Map<string, number>();
+  const partyIdxByName = new Map<string, number>();
+  const indexPartyAt = (p: Party, idx: number) => {
+    const m = normalizeIndianMobile(p.mobile);
+    if (m && !partyIdxByMobile.has(m)) partyIdxByMobile.set(m, idx);
+    const nl = p.name.trim().toLowerCase();
+    if (nl && !partyIdxByName.has(nl)) partyIdxByName.set(nl, idx);
+  };
+  for (let i = 0; i < snap.parties.length; i += 1) indexPartyAt(snap.parties[i], i);
+
   // 1. Parties first (so Sales/Purchases/Payments can link partyId!)
   if (options.importParties) {
     for (const raw of bundle.parties) {
       const mobile = normalizeIndianMobile(raw.mobile);
       const nameLower = raw.name.trim().toLowerCase();
-      const idx = snap.parties.findIndex(
-        (p) =>
-          (mobile && p.mobile && p.mobile === mobile) ||
-          p.name.trim().toLowerCase() === nameLower
-      );
+      let idx = mobile ? (partyIdxByMobile.get(mobile) ?? -1) : -1;
+      if (idx < 0 && nameLower) {
+        idx = partyIdxByName.get(nameLower) ?? -1;
+      }
       if (idx >= 0) {
         if (options.duplicateStrategy === 'SKIP') {
           counts.parties.skipped += 1;
@@ -1634,9 +1960,10 @@ export function applyVyaparMigrationToSnapshot(
           gstin: raw.gstin || snap.parties[idx].gstin,
           notes: raw.notes || snap.parties[idx].notes,
         };
+        indexPartyAt(snap.parties[idx], idx);
         counts.parties.updated += 1;
       } else {
-        snap.parties.push({
+        const created: Party = {
           id: makeId(),
           name: raw.name.trim(),
           mobile,
@@ -1648,20 +1975,34 @@ export function applyVyaparMigrationToSnapshot(
           loyaltyPoints: raw.loyaltyPoints ?? 0,
           notes: raw.notes,
           createdAt: now,
-        });
+        };
+        const newIdx = snap.parties.length;
+        snap.parties.push(created);
+        indexPartyAt(created, newIdx);
         counts.parties.added += 1;
       }
     }
   }
 
   // 2. Items second (so Sales/Purchases line items can link itemId!)
+  const itemIdxByBarcode = new Map<string, number>();
+  const itemIdxByName = new Map<string, number>();
+  const indexItemAt = (it: Item, idx: number) => {
+    const bc = it.barcode.trim().toUpperCase();
+    if (bc && !itemIdxByBarcode.has(bc)) itemIdxByBarcode.set(bc, idx);
+    const nl = it.name.trim().toLowerCase();
+    if (nl && !itemIdxByName.has(nl)) itemIdxByName.set(nl, idx);
+  };
+  for (let i = 0; i < snap.items.length; i += 1) indexItemAt(snap.items[i], i);
+
   if (options.importItems) {
     for (const raw of bundle.items) {
       const code = raw.barcode.trim().toUpperCase();
       const nameLower = raw.name.trim().toLowerCase();
-      const idx = snap.items.findIndex(
-        (i) => i.barcode.toUpperCase() === code || i.name.trim().toLowerCase() === nameLower
-      );
+      let idx = code ? (itemIdxByBarcode.get(code) ?? -1) : -1;
+      if (idx < 0 && nameLower) {
+        idx = itemIdxByName.get(nameLower) ?? -1;
+      }
       if (idx >= 0) {
         if (options.duplicateStrategy === 'SKIP') {
           counts.items.skipped += 1;
@@ -1686,9 +2027,10 @@ export function applyVyaparMigrationToSnapshot(
           isActive: true,
           updatedAt: now,
         };
+        indexItemAt(snap.items[idx], idx);
         counts.items.updated += 1;
       } else {
-        snap.items.push({
+        const created: Item = {
           id: makeId(),
           barcode: code,
           name: raw.name.trim(),
@@ -1707,35 +2049,51 @@ export function applyVyaparMigrationToSnapshot(
           isActive: true,
           createdAt: now,
           updatedAt: now,
-        });
+        };
+        const newIdx = snap.items.length;
+        snap.items.push(created);
+        indexItemAt(created, newIdx);
         counts.items.added += 1;
       }
     }
   }
 
-  // Lookup helpers
+  // O(1) Lookup helpers
   const findParty = (name: string, mobile: string): Party | undefined => {
     const m = normalizeIndianMobile(mobile);
     if (m) {
-      const byMob = snap.parties.find((p) => p.mobile === m);
-      if (byMob) return byMob;
+      const idx = partyIdxByMobile.get(m);
+      if (idx !== undefined) return snap.parties[idx];
     }
     const nl = name.trim().toLowerCase();
     if (!nl || nl === 'walk-in customer' || nl === 'cash sale') return undefined;
-    return snap.parties.find((p) => p.name.trim().toLowerCase() === nl);
+    const idx = partyIdxByName.get(nl);
+    return idx !== undefined ? snap.parties[idx] : undefined;
   };
 
   const findItem = (barcode: string, itemName: string): Item | undefined => {
     const c = barcode.trim().toUpperCase();
     if (c && c !== 'VYAPAR' && c !== 'VYAPAR-PUR') {
-      const byCode = snap.items.find((i) => i.barcode.toUpperCase() === c);
-      if (byCode) return byCode;
+      const idx = itemIdxByBarcode.get(c);
+      if (idx !== undefined) return snap.items[idx];
     }
     const nl = itemName.trim().toLowerCase();
-    return snap.items.find((i) => i.name.trim().toLowerCase() === nl);
+    const idx = itemIdxByName.get(nl);
+    return idx !== undefined ? snap.items[idx] : undefined;
   };
 
+  const partyById = new Map<string, Party>();
+  for (let i = 0; i < snap.parties.length; i += 1) partyById.set(snap.parties[i].id, snap.parties[i]);
+  const itemById = new Map<string, Item>();
+  for (let i = 0; i < snap.items.length; i += 1) itemById.set(snap.items[i].id, snap.items[i]);
+
   // 3. Sale Invoices
+  const saleIdxByKey = new Map<string, number>();
+  for (let i = 0; i < snap.sales.length; i += 1) {
+    const k = makeInvoiceJoinKey(snap.sales[i].invoiceNo);
+    if (!saleIdxByKey.has(k)) saleIdxByKey.set(k, i);
+  }
+
   let highestSaleNo = snap.settings.nextInvoiceNo - 1;
   if (options.importSales) {
     for (const raw of bundle.sales) {
@@ -1782,7 +2140,7 @@ export function applyVyaparMigrationToSnapshot(
       const numNo = extractTrailingNumber(saleObj.invoiceNo);
       if (numNo > highestSaleNo) highestSaleNo = numNo;
 
-      const idx = snap.sales.findIndex((s) => makeInvoiceJoinKey(s.invoiceNo) === invKey);
+      const idx = saleIdxByKey.get(invKey) ?? -1;
       if (idx >= 0) {
         if (options.duplicateStrategy === 'SKIP') {
           counts.sales.skipped += 1;
@@ -1791,16 +2149,17 @@ export function applyVyaparMigrationToSnapshot(
         snap.sales[idx] = { ...saleObj, id: snap.sales[idx].id };
         counts.sales.updated += 1;
       } else {
+        saleIdxByKey.set(invKey, snap.sales.length);
         snap.sales.push(saleObj);
         counts.sales.added += 1;
         if (options.adjustBalancesFromTransactions) {
           for (const line of saleObj.items) {
             if (!line.itemId) continue;
-            const it = snap.items.find((i) => i.id === line.itemId);
+            const it = itemById.get(line.itemId);
             if (it) it.currentStock = round2(it.currentStock - line.qty);
           }
           if (saleObj.partyId && saleObj.balanceDue > 0) {
-            const pt = snap.parties.find((p) => p.id === saleObj.partyId);
+            const pt = partyById.get(saleObj.partyId);
             if (pt) pt.currentBalance = round2(pt.currentBalance + saleObj.balanceDue);
           }
         }
@@ -1809,6 +2168,12 @@ export function applyVyaparMigrationToSnapshot(
   }
 
   // 4. Purchase Bills
+  const purchaseIdxByKey = new Map<string, number>();
+  for (let i = 0; i < snap.purchases.length; i += 1) {
+    const k = makeInvoiceJoinKey(snap.purchases[i].purchaseNo);
+    if (!purchaseIdxByKey.has(k)) purchaseIdxByKey.set(k, i);
+  }
+
   let highestPurchaseNo = snap.settings.nextPurchaseNo - 1;
   if (options.importPurchases) {
     for (const raw of bundle.purchases) {
@@ -1842,7 +2207,7 @@ export function applyVyaparMigrationToSnapshot(
       const numNo = extractTrailingNumber(purchaseObj.purchaseNo);
       if (numNo > highestPurchaseNo) highestPurchaseNo = numNo;
 
-      const idx = snap.purchases.findIndex((p) => makeInvoiceJoinKey(p.purchaseNo) === pKey);
+      const idx = purchaseIdxByKey.get(pKey) ?? -1;
       if (idx >= 0) {
         if (options.duplicateStrategy === 'SKIP') {
           counts.purchases.skipped += 1;
@@ -1851,16 +2216,17 @@ export function applyVyaparMigrationToSnapshot(
         snap.purchases[idx] = { ...purchaseObj, id: snap.purchases[idx].id };
         counts.purchases.updated += 1;
       } else {
+        purchaseIdxByKey.set(pKey, snap.purchases.length);
         snap.purchases.push(purchaseObj);
         counts.purchases.added += 1;
         if (options.adjustBalancesFromTransactions) {
           for (const line of purchaseObj.items) {
             if (!line.itemId) continue;
-            const it = snap.items.find((i) => i.id === line.itemId);
+            const it = itemById.get(line.itemId);
             if (it) it.currentStock = round2(it.currentStock + line.qty);
           }
           if (purchaseObj.partyId && purchaseObj.balanceDue > 0) {
-            const pt = snap.parties.find((p) => p.id === purchaseObj.partyId);
+            const pt = partyById.get(purchaseObj.partyId);
             if (pt) pt.currentBalance = round2(pt.currentBalance - purchaseObj.balanceDue);
           }
         }
@@ -1869,26 +2235,27 @@ export function applyVyaparMigrationToSnapshot(
   }
 
   // 5. Payments
+  const paymentKeys = new Set<string>();
+  for (let i = 0; i < snap.payments.length; i += 1) {
+    const p = snap.payments[i];
+    paymentKeys.add(`${p.paymentType}|${p.amount}|${p.partyName.toLowerCase()}|${p.paymentDate.slice(0, 10)}`);
+  }
   if (options.importPayments) {
     for (const raw of bundle.payments) {
       const matchedParty = findParty(raw.partyName, '');
-      const dup = snap.payments.find(
-        (p) =>
-          p.paymentType === raw.paymentType &&
-          p.amount === raw.amount &&
-          p.partyName.toLowerCase() === (matchedParty?.name || raw.partyName).toLowerCase() &&
-          p.paymentDate.slice(0, 10) === raw.paymentDate.slice(0, 10)
-      );
-      if (dup) {
+      const partyNameFinal = matchedParty?.name || raw.partyName;
+      const pKey = `${raw.paymentType}|${raw.amount}|${partyNameFinal.toLowerCase()}|${raw.paymentDate.slice(0, 10)}`;
+      if (paymentKeys.has(pKey)) {
         counts.payments.skipped += 1;
         continue;
       }
+      paymentKeys.add(pKey);
       snap.payments.push({
         id: makeId(),
         paymentType: raw.paymentType,
         paymentDate: raw.paymentDate,
         partyId: matchedParty?.id,
-        partyName: matchedParty?.name || raw.partyName,
+        partyName: partyNameFinal,
         amount: raw.amount,
         mode: raw.mode,
         notes: raw.notes,
