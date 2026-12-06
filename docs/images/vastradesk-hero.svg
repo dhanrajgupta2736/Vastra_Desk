@@ -1,4 +1,4 @@
-<svg width="1200" height="320" viewBox="0 0 1200 320" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="VastraDesk POS — Wholesale & Retail Apparel Billing, Inventory, Party Khata, and Thermal Tag Studio">
+<svg width="1200" height="320" viewBox="0 0 1200 320" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="VastraDesk POS — Wholesale &amp; Retail Apparel Billing, Inventory, Party Khata, and Thermal Tag Studio">
   <defs>
     <linearGradient id="bgGrad" x1="0" y1="0" x2="1200" y2="320" gradientUnits="userSpaceOnUse">
       <stop offset="0%" stop-color="#0b1120"/>
@@ -40,17 +40,24 @@
 
   <!-- Feature pills bottom-left -->
   <g transform="translate(56, 234)" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="12.5" font-weight="600">
-    <rect x="0" y="0" width="132" height="34" rx="8" fill="#1e293b" stroke="#334155"/>
-    <text x="66" y="21.5" text-anchor="middle" fill="#e2e8f0">⚡ Alt+Z Counter POS</text>
+    <rect x="0" y="0" width="136" height="34" rx="8" fill="#1e293b" stroke="#334155"/>
+    <path d="M18 11 L13 18 H17 L15 24 L21 16 H17 Z" fill="#38bdf8"/>
+    <text x="76" y="21.5" text-anchor="middle" fill="#e2e8f0">Alt+Z Counter POS</text>
 
-    <rect x="144" y="0" width="152" height="34" rx="8" fill="#1e293b" stroke="#334155"/>
-    <text x="220" y="21.5" text-anchor="middle" fill="#e2e8f0">🏷️ 2-Up TSPL-EZ Tags</text>
+    <rect x="148" y="0" width="154" height="34" rx="8" fill="#1e293b" stroke="#334155"/>
+    <rect x="160" y="11" width="11" height="12" rx="2" stroke="#fbbf24" stroke-width="1.5"/>
+    <circle cx="163.5" cy="14.5" r="1" fill="#fbbf24"/>
+    <text x="231" y="21.5" text-anchor="middle" fill="#e2e8f0">2-Up TSPL-EZ Tags</text>
 
-    <rect x="308" y="0" width="144" height="34" rx="8" fill="#1e293b" stroke="#334155"/>
-    <text x="380" y="21.5" text-anchor="middle" fill="#e2e8f0">💬 Smart WhatsApp</text>
+    <rect x="314" y="0" width="144" height="34" rx="8" fill="#1e293b" stroke="#334155"/>
+    <rect x="326" y="11" width="12" height="10" rx="2.5" stroke="#10b981" stroke-width="1.5"/>
+    <path d="M329 21 L327 24 L333 21" fill="#10b981"/>
+    <text x="394" y="21.5" text-anchor="middle" fill="#e2e8f0">Smart WhatsApp</text>
 
-    <rect x="464" y="0" width="146" height="34" rx="8" fill="#1e293b" stroke="#334155"/>
-    <text x="537" y="21.5" text-anchor="middle" fill="#e2e8f0">📱 Offline + Realtime</text>
+    <rect x="470" y="0" width="148" height="34" rx="8" fill="#1e293b" stroke="#334155"/>
+    <rect x="483" y="10" width="9" height="14" rx="1.8" stroke="#a78bfa" stroke-width="1.5"/>
+    <circle cx="487.5" cy="21" r="1" fill="#a78bfa"/>
+    <text x="552" y="21.5" text-anchor="middle" fill="#e2e8f0">Offline + Realtime</text>
   </g>
 
   <!-- Right visual collage: Sticker Hangtag Card + Live Sync Chip + Mini Receipt Card -->
