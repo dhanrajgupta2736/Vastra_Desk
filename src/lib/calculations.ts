@@ -180,6 +180,20 @@ export function computeStockValuation(items: Pick<Item, 'currentStock' | 'purcha
 }
 
 /**
+ * Applies a manual stock adjustment (Add or Reduce) directly without creating any bill.
+ * Allows negative balances when physical stock reduction exceeds tracked quantity.
+ */
+export function computeStockAdjustment(
+  currentStock: number,
+  mode: 'ADD' | 'REDUCE',
+  qty: number
+): number {
+  const cleanQty = Math.max(0, Number(qty) || 0);
+  const delta = mode === 'ADD' ? cleanQty : -cleanQty;
+  return round2((Number(currentStock) || 0) + delta);
+}
+
+/**
  * Verified Drik Panchang Diwali (Lakshmi Puja) dates in India (month 1-12, day 1-31).
  * Used for traditional Indian Diwali-to-Diwali (Samvat / Chopda Pujan) business years.
  */

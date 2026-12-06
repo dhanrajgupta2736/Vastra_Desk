@@ -5,6 +5,7 @@ import {
   PackagePlus,
   Plus,
   Search,
+  SlidersHorizontal,
   Tag,
   Trash2,
   Upload,
@@ -12,6 +13,7 @@ import {
 } from 'lucide-react';
 import type { AppDataSnapshot, DiscountType, Item } from '../types';
 import { exportItemsToExcel, parseVyaparItemExcel } from '../lib/excel';
+import { computeStockAdjustment } from '../lib/calculations';
 import { formatInr } from '../lib/format';
 import { generateBarcodeAffixes, generateCostEncodedBarcode } from '../lib/printLayouts';
 
@@ -67,6 +69,14 @@ export const ItemsPage: React.FC<ItemsPageProps> = ({
 
   const [tagModalItem, setTagModalItem] = React.useState<Item | null>(null);
   const [tagQty, setTagQty] = React.useState('10');
+  const [adjustItem, setAdjustItem] = React.useState<Item | null>(null);
+  const [adjustType, setAdjustType] = React.useState<'ADD' | 'REDUCE'>('ADD');
+  const [adjustDate, setAdjustDate] = React.useState(() => new Date().toISOString().slice(0, 10));
+  const [adjustQty, setAdjustQty] = React.useState('');
+  const [adjustPrice, setAdjustPrice] = React.useState('');
+  const [adjustDetails, setAdjustDetails] = React.useState('');
+  const [adjustError, setAdjustError] = React.useState('');
+  const [adjustSaving, setAdjustSaving] = React.useState(false);
   const [statusMsg, setStatusMsg] = React.useState<string | null>(null);
 
   const fileInputRef = React.useRef<HTMLInputElement>(null);
@@ -129,6 +139,59 @@ export const ItemsPage: React.FC<ItemsPageProps> = ({
     });
     setFormError('');
     setModalOpen(true);
+  }
+
+  function openAdjustModal(item: Item) {
+    setAdjustItem(item);
+    setAdjustType('ADD');
+    setAdjustDate(new Date().toISOString().slice(0, 10));
+    setAdjustQty('');
+    setAdjustPrice(item.purchasePrice > 0 ? String(item.purchasePrice) : '');
+    setAdjustDetails('');
+    setAdjustError('');
+  }
+
+  async function handleAdjustSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!adjustItem) return;
+    setAdjustError('');
+    const qty = Number(adjustQty);
+    if (!Number.isFinite(qty) || qty <= 0) {
+      setAdjustError('Enter a valid quantity greater than 0.');
+      return;
+    }
+    const nextStock = computeStockAdjustment(adjustItem.currentStock, adjustType, qty);
+
+    setAdjustSaving(true);
+    try {
+      await onSaveItem({
+        id: adjustItem.id,
+        barcode: adjustItem.barcode,
+        name: adjustItem.name,
+        category: adjustItem.category,
+        sizeRange: adjustItem.sizeRange,
+        unit: adjustItem.unit,
+        retailPrice: adjustItem.retailPrice,
+        defaultDiscountValue: adjustItem.defaultDiscountValue,
+        defaultDiscountType: adjustItem.defaultDiscountType,
+        wholesalePrice: adjustItem.wholesalePrice,
+        purchasePrice: adjustItem.purchasePrice,
+        mrp: adjustItem.mrp,
+        currentStock: nextStock,
+        minStockAlert: adjustItem.minStockAlert,
+        taxRate: adjustItem.taxRate,
+        isActive: adjustItem.isActive,
+      });
+      const noteText = adjustDetails.trim();
+      notify(
+        `${adjustItem.name}: ${adjustType === 'ADD' ? '+' : '-'}${qty} ${adjustItem.unit} → Stock ${nextStock} ${adjustItem.unit}${noteText ? ` (${noteText})` : ''}`
+      );
+      setAdjustItem(null);
+    } catch (err) {
+      setAdjustError(err instanceof Error ? err.message : 'Failed to adjust stock');
+    } finally {
+      setAdjustSaving(false);
+    }
   }
 
   async function handleFormSubmit(e: React.FormEvent) {
@@ -341,7 +404,14 @@ export const ItemsPage: React.FC<ItemsPageProps> = ({
                   </div>
                 </div>
 
-                <div className="grid grid-cols-3 gap-2 pt-1">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => openAdjustModal(item)}
+                    className="min-h-[40px] px-2.5 rounded-md border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <SlidersHorizontal className="w-3.5 h-3.5" /> Adjust
+                  </button>
                   <button
                     type="button"
                     onClick={() => {
@@ -432,16 +502,28 @@ export const ItemsPage: React.FC<ItemsPageProps> = ({
                         {formatInr(item.purchasePrice)}
                       </td>
                       <td className="py-2.5 px-3 text-right whitespace-nowrap">
-                        <span
-                          className={`font-bold ${
+                        <button
+                          type="button"
+                          onClick={() => openAdjustModal(item)}
+                          title="Click to adjust stock"
+                          className={`font-bold hover:underline cursor-pointer ${
                             low ? 'text-rose-600' : 'text-emerald-700'
                           }`}
                         >
                           {item.currentStock} {item.unit}
-                        </span>
+                        </button>
                       </td>
                       <td className="py-2.5 px-3 text-right whitespace-nowrap">
                         <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => openAdjustModal(item)}
+                            title="Adjust Stock (Add / Reduce)"
+                            aria-label={`Adjust stock for ${item.name}`}
+                            className="px-2 py-1 rounded bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-700 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer transition-colors"
+                          >
+                            <SlidersHorizontal className="w-3 h-3" /> Adjust
+                          </button>
                           <button
                             type="button"
                             onClick={() => {
@@ -763,6 +845,180 @@ export const ItemsPage: React.FC<ItemsPageProps> = ({
                 className="px-5 py-2 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold cursor-pointer"
               >
                 {saving ? 'Saving...' : form.id ? 'Update Item' : 'Save Item'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Vyapar-style Stock Adjustment Modal (No Bills Needed) */}
+      {adjustItem && (
+        <div className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4">
+          <form
+            onSubmit={handleAdjustSubmit}
+            className="bg-white rounded-xl shadow-2xl border border-slate-200 w-full max-w-xl p-5 space-y-4"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3">
+              <div className="flex flex-wrap items-center gap-3">
+                <h2 className="text-base font-bold text-slate-900">Stock Adjustment</h2>
+                <div className="inline-flex items-center gap-2 text-xs font-semibold">
+                  <button
+                    type="button"
+                    onClick={() => setAdjustType('ADD')}
+                    className={`cursor-pointer ${
+                      adjustType === 'ADD' ? 'text-sky-600 font-bold' : 'text-slate-400'
+                    }`}
+                  >
+                    Add Stock
+                  </button>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={adjustType === 'REDUCE'}
+                    aria-label="Toggle Add or Reduce Stock"
+                    onClick={() => setAdjustType((t) => (t === 'ADD' ? 'REDUCE' : 'ADD'))}
+                    className={`w-10 h-5 rounded-full p-0.5 transition-colors cursor-pointer flex items-center ${
+                      adjustType === 'REDUCE' ? 'bg-rose-600 justify-end' : 'bg-sky-600 justify-start'
+                    }`}
+                  >
+                    <span className="w-4 h-4 rounded-full bg-white shadow-xs" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setAdjustType('REDUCE')}
+                    className={`cursor-pointer ${
+                      adjustType === 'REDUCE' ? 'text-rose-600 font-bold' : 'text-slate-400'
+                    }`}
+                  >
+                    Reduce Stock
+                  </button>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAdjustItem(null)}
+                className="text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {adjustError && (
+              <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold">
+                {adjustError}
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 pb-3">
+              <div>
+                <div className="text-[11px] font-semibold text-slate-500">Item Name</div>
+                <div className="text-sm font-bold text-slate-900 mt-0.5">{adjustItem.name}</div>
+                <div className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
+                  Code <span className="font-mono font-semibold">{adjustItem.barcode}</span> · Current:{' '}
+                  <b className="text-slate-800">
+                    {adjustItem.currentStock} {adjustItem.unit}
+                  </b>
+                  {Number(adjustQty) > 0 && (
+                    <>
+                      {' '}
+                      → New:{' '}
+                      <b
+                        className={
+                          adjustType === 'ADD' ? 'text-emerald-700' : 'text-rose-700'
+                        }
+                      >
+                        {computeStockAdjustment(
+                          adjustItem.currentStock,
+                          adjustType,
+                          Number(adjustQty)
+                        )}{' '}
+                        {adjustItem.unit}
+                      </b>
+                    </>
+                  )}
+                </div>
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+                  Adjustment Date
+                </label>
+                <input
+                  type="date"
+                  value={adjustDate}
+                  onChange={(e) => setAdjustDate(e.target.value)}
+                  className="px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs font-semibold bg-white"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-start">
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">
+                  Total Qty *
+                </label>
+                <div className="flex items-center gap-1.5">
+                  <input
+                    autoFocus
+                    required
+                    type="number"
+                    min="0.01"
+                    step="any"
+                    value={adjustQty}
+                    onChange={(e) => setAdjustQty(e.target.value)}
+                    placeholder="0"
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm font-bold tabular-nums"
+                  />
+                  <span className="text-xs font-semibold text-slate-500 shrink-0">
+                    {adjustItem.unit}
+                  </span>
+                </div>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">
+                  At Price (₹)
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  step="any"
+                  value={adjustPrice}
+                  onChange={(e) => setAdjustPrice(e.target.value)}
+                  placeholder="At Price"
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm tabular-nums"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">
+                  Details
+                </label>
+                <input
+                  type="text"
+                  value={adjustDetails}
+                  onChange={(e) => setAdjustDetails(e.target.value)}
+                  placeholder="Reason / Note (optional)"
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm"
+                />
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setAdjustItem(null)}
+                className="px-4 py-2 rounded-lg border border-slate-300 text-xs font-semibold cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={adjustSaving}
+                className={`px-6 py-2 rounded-lg text-white text-xs font-bold cursor-pointer disabled:opacity-50 ${
+                  adjustType === 'REDUCE'
+                    ? 'bg-rose-600 hover:bg-rose-500'
+                    : 'bg-sky-600 hover:bg-sky-500'
+                }`}
+              >
+                {adjustSaving ? 'Saving...' : 'Save'}
               </button>
             </div>
           </form>

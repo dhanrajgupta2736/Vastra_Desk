@@ -4,6 +4,7 @@ import {
   buildDashboardSalesSeries,
   computeBillSummary,
   computeLineTotals,
+  computeStockAdjustment,
   computeStockValuation,
   getDashboardPeriodOptions,
   resolvePriceForMode,
@@ -149,5 +150,11 @@ describe('POS Pricing & Garment Wholesale Calculations', () => {
     expect(buildDashboardSalesSeries(sampleSales, 'DIWALI_2026', dec2026Now).periodTotal).toBe(10200);
     expect(buildDashboardSalesSeries(sampleSales, 'LAST_MONTH', dec2026Now).periodTotal).toBe(11000);
     expect(buildDashboardSalesSeries(sampleSales, 'THIS_MONTH', dec2026Now).periodTotal).toBe(3200);
+  });
+
+  it('adds and reduces item stock directly without creating bills', () => {
+    expect(computeStockAdjustment(24, 'ADD', 6)).toBe(30);
+    expect(computeStockAdjustment(10, 'REDUCE', 12)).toBe(-2);
+    expect(computeStockAdjustment(5.25, 'ADD', 1.5)).toBe(6.75);
   });
 });
