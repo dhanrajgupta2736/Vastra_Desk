@@ -5,6 +5,7 @@ import type {
   PosBillTab,
   PosCartLine,
   PricingMode,
+  Sale,
   SaleLineInput,
 } from '../types';
 
@@ -176,4 +177,176 @@ export function computeStockValuation(items: Pick<Item, 'currentStock' | 'purcha
       .filter((i) => i.isActive)
       .reduce((sum, item) => sum + Math.max(0, item.currentStock) * Math.max(0, item.purchasePrice), 0)
   );
+}
+
+/**
+ * Verified Drik Panchang Diwali (Lakshmi Puja) dates in India (month 1-12, day 1-31).
+ * Used for traditional Indian Diwali-to-Diwali (Samvat / Chopda Pujan) business years.
+ */
+export const DIWALI_DATE_BY_YEAR: Record<number, [number, number]> = {
+  2023: [11, 12],
+  2024: [11, 1],
+  2025: [10, 20],
+  2026: [11, 8],
+  2027: [10, 29],
+  2028: [10, 17],
+  2029: [11, 5],
+  2030: [10, 26],
+};
+
+export function getDiwaliStartDate(year: number): Date {
+  const [month, day] = DIWALI_DATE_BY_YEAR[year] ?? [11, 1];
+  return new Date(year, month - 1, day, 0, 0, 0, 0);
+}
+
+export function getActiveDiwaliYear(now = new Date()): number {
+  const y = now.getFullYear();
+  return now.getTime() >= getDiwaliStartDate(y).getTime() ? y : y - 1;
+}
+
+export type DashboardPeriodId = 'THIS_MONTH' | 'LAST_MONTH' | `DIWALI_${number}`;
+
+export interface DashboardPeriodOption {
+  id: DashboardPeriodId;
+  label: string;
+}
+
+export function getDashboardPeriodOptions(now = new Date()): DashboardPeriodOption[] {
+  const activeDiwaliYear = getActiveDiwaliYear(now);
+  const topDiwaliYear = Math.max(2026, activeDiwaliYear);
+  const options: DashboardPeriodOption[] = [
+    { id: 'THIS_MONTH', label: 'This Month' },
+    { id: 'LAST_MONTH', label: 'Last Month' },
+  ];
+  for (let y = topDiwaliYear; y >= 2024; y -= 1) {
+    options.push({ id: `DIWALI_${y}`, label: `${y} DIWALI` });
+  }
+  return options;
+}
+
+export interface DashboardChartPoint {
+  key: string;
+  label: string;
+  total: number;
+}
+
+export interface DashboardSalesSeries {
+  periodId: DashboardPeriodId;
+  label: string;
+  rangeLabel: string;
+  granularity: 'DAY' | 'MONTH';
+  points: DashboardChartPoint[];
+  periodTotal: number;
+  periodSalesCount: number;
+  periodAvgBill: number;
+}
+
+function formatShortPeriodDate(d: Date): string {
+  return d.toLocaleDateString('en-IN', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  });
+}
+
+function toDayBucketKey(d: Date): string {
+  const yyyy = d.getFullYear();
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd}`;
+}
+
+function toMonthBucketKey(d: Date): string {
+  const yyyy = d.getFullYear();
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  return `${yyyy}-${mm}`;
+}
+
+/**
+ * Computes chart points and summary KPIs for Monthly or Diwali-to-Diwali dashboard periods.
+ * Example: `DIWALI_2025` includes sales from 2025 Diwali (20 Oct 2025) up to the day before 2026 Diwali (07 Nov 2026).
+ */
+export function buildDashboardSalesSeries(
+  sales: Pick<Sale, 'docType' | 'saleDate' | 'netTotal'>[],
+  periodId: DashboardPeriodId,
+  now = new Date()
+): DashboardSalesSeries {
+  let start: Date;
+  let endExclusive: Date;
+  let granularity: 'DAY' | 'MONTH' = 'DAY';
+  let label = 'This Month';
+
+  if (periodId === 'THIS_MONTH') {
+    start = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0);
+    endExclusive = new Date(now.getFullYear(), now.getMonth() + 1, 1, 0, 0, 0, 0);
+    label = 'This Month';
+  } else if (periodId === 'LAST_MONTH') {
+    start = new Date(now.getFullYear(), now.getMonth() - 1, 1, 0, 0, 0, 0);
+    endExclusive = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0);
+    label = 'Last Month';
+  } else {
+    const year = Number(periodId.replace('DIWALI_', '')) || getActiveDiwaliYear(now);
+    start = getDiwaliStartDate(year);
+    endExclusive = getDiwaliStartDate(year + 1);
+    granularity = 'MONTH';
+    label = `${year} DIWALI`;
+  }
+
+  const startMs = start.getTime();
+  const endMs = endExclusive.getTime();
+  const endInclusive = new Date(endMs - 1);
+  const rangeLabel = `${formatShortPeriodDate(start)} – ${formatShortPeriodDate(endInclusive)}`;
+
+  const matchingSales = sales.filter((s) => {
+    if (s.docType !== 'SALE') return false;
+    const ts = new Date(s.saleDate).getTime();
+    return Number.isFinite(ts) && ts >= startMs && ts < endMs;
+  });
+
+  const bucketTotals = new Map<string, number>();
+  for (const s of matchingSales) {
+    const d = new Date(s.saleDate);
+    const key = granularity === 'DAY' ? toDayBucketKey(d) : toMonthBucketKey(d);
+    bucketTotals.set(key, round2((bucketTotals.get(key) ?? 0) + s.netTotal));
+  }
+
+  const points: DashboardChartPoint[] = [];
+  if (granularity === 'DAY') {
+    const cursor = new Date(start);
+    while (cursor.getTime() < endMs) {
+      const key = toDayBucketKey(cursor);
+      points.push({
+        key,
+        label: cursor.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' }),
+        total: bucketTotals.get(key) ?? 0,
+      });
+      cursor.setDate(cursor.getDate() + 1);
+    }
+  } else {
+    const cursor = new Date(start.getFullYear(), start.getMonth(), 1, 0, 0, 0, 0);
+    while (cursor.getTime() < endMs) {
+      const key = toMonthBucketKey(cursor);
+      points.push({
+        key,
+        label: cursor.toLocaleDateString('en-IN', { month: 'short', year: '2-digit' }),
+        total: bucketTotals.get(key) ?? 0,
+      });
+      cursor.setMonth(cursor.getMonth() + 1);
+    }
+  }
+
+  const periodTotal = round2(matchingSales.reduce((sum, s) => sum + s.netTotal, 0));
+  const periodSalesCount = matchingSales.length;
+  const periodAvgBill = periodSalesCount > 0 ? Math.round(periodTotal / periodSalesCount) : 0;
+
+  return {
+    periodId,
+    label,
+    rangeLabel,
+    granularity,
+    points,
+    periodTotal,
+    periodSalesCount,
+    periodAvgBill,
+  };
 }

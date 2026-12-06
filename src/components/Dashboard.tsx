@@ -11,8 +11,13 @@ import {
   Tag,
 } from 'lucide-react';
 import type { AppDataSnapshot, CloudSyncState, Sale } from '../types';
-import { computeStockValuation } from '../lib/calculations';
-import { formatDateShort, formatInr, toLocalDateInputValue } from '../lib/format';
+import {
+  buildDashboardSalesSeries,
+  computeStockValuation,
+  getDashboardPeriodOptions,
+  type DashboardPeriodId,
+} from '../lib/calculations';
+import { formatDateShort, formatInr } from '../lib/format';
 import { formatPaymentModeLabel, getReceiptCustomerDisplay } from '../lib/printLayouts';
 import { formatRelativeSyncTime } from '../lib/cloudSync';
 import type { WhatsAppState } from '../lib/whatsappClient';
@@ -35,7 +40,8 @@ export const Dashboard: React.FC<DashboardProps> = ({
   onNavigate,
   onEditSale,
 }) => {
-  const [chartDaysCount, setChartDaysCount] = React.useState<14 | 30>(14);
+  const [periodId, setPeriodId] = React.useState<DashboardPeriodId>('THIS_MONTH');
+  const periodOptions = React.useMemo(() => getDashboardPeriodOptions(), []);
 
   const receivables = data.parties.filter((p) => p.currentBalance > 0);
   const totalReceivable = receivables.reduce((s, p) => s + p.currentBalance, 0);
@@ -52,33 +58,19 @@ export const Dashboard: React.FC<DashboardProps> = ({
   const pendingTags = data.tagQueue.filter((t) => t.status === 'PENDING');
   const pendingTagCount = pendingTags.reduce((s, t) => s + t.qtyToPrint, 0);
 
-  // Build daily sales series for smooth SVG area chart
-  const chartDays = React.useMemo(() => {
-    return Array.from({ length: chartDaysCount }).map((_, idx) => {
-      const d = new Date();
-      d.setDate(d.getDate() - (chartDaysCount - 1 - idx));
-      const key = toLocalDateInputValue(d);
-      const total = data.sales
-        .filter((s) => s.docType === 'SALE' && toLocalDateInputValue(new Date(s.saleDate)) === key)
-        .reduce((sum, s) => sum + s.netTotal, 0);
-      return {
-        key,
-        label: d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' }),
-        total,
-      };
-    });
-  }, [data.sales, chartDaysCount]);
+  // Build daily (This/Last Month) or monthly (Diwali-to-Diwali FY) sales series
+  const series = React.useMemo(
+    () => buildDashboardSalesSeries(data.sales, periodId),
+    [data.sales, periodId]
+  );
 
-  const periodTotal = chartDays.reduce((s, d) => s + d.total, 0);
-  const maxVal = Math.max(6000, ...chartDays.map((c) => c.total));
+  const chartPointsData = series.points;
+  const periodTotal = series.periodTotal;
+  const periodSalesCount = series.periodSalesCount;
+  const periodAvgBill = series.periodAvgBill;
+
+  const maxVal = Math.max(6000, ...chartPointsData.map((c) => c.total));
   const yMax = Math.ceil(maxVal / 2000) * 2000;
-
-  const periodSalesCount = data.sales.filter((s) => {
-    if (s.docType !== 'SALE') return false;
-    const key = toLocalDateInputValue(new Date(s.saleDate));
-    return chartDays.some((d) => d.key === key);
-  }).length;
-  const periodAvgBill = periodSalesCount > 0 ? Math.round(periodTotal / periodSalesCount) : 0;
 
   // Compute SVG polyline coordinates inside 600x240 viewport for balanced desktop height
   const W = 600;
@@ -90,8 +82,8 @@ export const Dashboard: React.FC<DashboardProps> = ({
   const plotW = W - padL - padR;
   const plotH = H - padT - padB;
 
-  const points = chartDays.map((d, i) => {
-    const x = padL + (chartDays.length <= 1 ? 0 : (i / (chartDays.length - 1)) * plotW);
+  const points = chartPointsData.map((d, i) => {
+    const x = padL + (chartPointsData.length <= 1 ? 0 : (i / (chartPointsData.length - 1)) * plotW);
     const y = padT + plotH - (d.total / yMax) * plotH;
     return { x, y, ...d };
   });
@@ -174,17 +166,22 @@ export const Dashboard: React.FC<DashboardProps> = ({
               </div>
               <div className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
                 {periodSalesCount} {periodSalesCount === 1 ? 'bill' : 'bills'}
-                {periodSalesCount > 0 ? ` · Avg ${formatInr(periodAvgBill)} / bill` : ` · Last ${chartDaysCount} days`}
+                {periodSalesCount > 0
+                  ? ` · Avg ${formatInr(periodAvgBill)} / bill · ${series.rangeLabel}`
+                  : ` · ${series.rangeLabel}`}
               </div>
             </div>
             <select
-              value={chartDaysCount}
-              onChange={(e) => setChartDaysCount(Number(e.target.value) as 14 | 30)}
+              value={periodId}
+              onChange={(e) => setPeriodId(e.target.value as DashboardPeriodId)}
               aria-label="Sales chart timeframe"
               className="px-2.5 py-1.5 rounded-md border border-[#dde3ec] bg-slate-50 hover:bg-slate-100 text-xs font-semibold text-slate-700 cursor-pointer transition-colors"
             >
-              <option value={14}>Last 14 Days</option>
-              <option value={30}>Last 30 Days</option>
+              {periodOptions.map((opt) => (
+                <option key={opt.id} value={opt.id}>
+                  {opt.label}
+                </option>
+              ))}
             </select>
           </div>
 
@@ -236,7 +233,11 @@ export const Dashboard: React.FC<DashboardProps> = ({
               )}
 
               {points.map((p, idx) => {
-                const showTick = idx === 0 || idx === points.length - 1 || idx % 3 === 0;
+                const step = series.granularity === 'MONTH' ? 2 : 5;
+                const showTick =
+                  idx === 0 ||
+                  idx === points.length - 1 ||
+                  (idx % step === 0 && points.length - 1 - idx >= Math.ceil(step / 2));
                 return (
                   <g key={p.key}>
                     {p.total > 0 && (

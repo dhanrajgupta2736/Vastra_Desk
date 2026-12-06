@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
   applyPricingModeToLines,
+  buildDashboardSalesSeries,
   computeBillSummary,
   computeLineTotals,
   computeStockValuation,
+  getDashboardPeriodOptions,
   resolvePriceForMode,
   shouldTriggerWholesaleForParty,
 } from './calculations';
@@ -121,5 +123,31 @@ describe('POS Pricing & Garment Wholesale Calculations', () => {
       { currentStock: 5, purchasePrice: 100, isActive: false },
     ]);
     expect(val).toBe(2000);
+  });
+
+  it('groups Dashboard sales by This Month, Last Month, and Diwali-to-Diwali financial years', () => {
+    const dec2026Now = new Date(2026, 11, 6, 12, 0, 0);
+    const options = getDashboardPeriodOptions(dec2026Now);
+    expect(options.map((o) => o.label)).toEqual([
+      'This Month',
+      'Last Month',
+      '2026 DIWALI',
+      '2025 DIWALI',
+      '2024 DIWALI',
+    ]);
+
+    const sampleSales = [
+      { docType: 'SALE' as const, saleDate: new Date(2025, 9, 19, 14, 0, 0).toISOString(), netTotal: 1000 },
+      { docType: 'SALE' as const, saleDate: new Date(2025, 9, 20, 14, 0, 0).toISOString(), netTotal: 2500 },
+      { docType: 'SALE' as const, saleDate: new Date(2026, 10, 7, 18, 0, 0).toISOString(), netTotal: 4000 },
+      { docType: 'SALE' as const, saleDate: new Date(2026, 10, 8, 18, 0, 0).toISOString(), netTotal: 7000 },
+      { docType: 'SALE' as const, saleDate: new Date(2026, 11, 5, 11, 0, 0).toISOString(), netTotal: 3200 },
+    ];
+
+    expect(buildDashboardSalesSeries(sampleSales, 'DIWALI_2024', dec2026Now).periodTotal).toBe(1000);
+    expect(buildDashboardSalesSeries(sampleSales, 'DIWALI_2025', dec2026Now).periodTotal).toBe(6500);
+    expect(buildDashboardSalesSeries(sampleSales, 'DIWALI_2026', dec2026Now).periodTotal).toBe(10200);
+    expect(buildDashboardSalesSeries(sampleSales, 'LAST_MONTH', dec2026Now).periodTotal).toBe(11000);
+    expect(buildDashboardSalesSeries(sampleSales, 'THIS_MONTH', dec2026Now).periodTotal).toBe(3200);
   });
 });
