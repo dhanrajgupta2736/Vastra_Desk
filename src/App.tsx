@@ -62,7 +62,19 @@ import {
   parseMobilePairingHash,
   readOfflineQueue,
   saveShopPinHash,
+  writeCloudCacheSnapshot,
 } from './lib/cloudSync';
+import {
+  withCreatedPurchase,
+  withCreatedSale,
+  withDeletedItem,
+  withDeletedSale,
+  withQueuedTags,
+  withRecordedPayment,
+  withUpdatedSale,
+  withUpsertedItem,
+  withUpsertedParty,
+} from './lib/saleLedger';
 import {
   fetchSyncDevices,
   sendDeviceHeartbeat,
@@ -150,7 +162,47 @@ export function App() {
   const refreshInFlightRef = React.useRef(false);
   const refreshQueuedRef = React.useRef(false);
   const lastRefreshDoneAtRef = React.useRef(0);
+  const lastLocalMutationAtRef = React.useRef(0);
+  const cacheWriteTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  const latestDataRef = React.useRef<AppDataSnapshot | null>(null);
   const channelStatusRef = React.useRef(syncState.channelStatus);
+
+  React.useEffect(() => {
+    latestDataRef.current = data;
+  }, [data]);
+
+  React.useEffect(() => {
+    return () => {
+      if (cacheWriteTimerRef.current) clearTimeout(cacheWriteTimerRef.current);
+    };
+  }, []);
+
+  const applyLocalSnapshotMutation = React.useCallback(
+    (updater: (prev: AppDataSnapshot) => AppDataSnapshot) => {
+      lastLocalMutationAtRef.current = Date.now();
+      setData((prev) => {
+        if (!prev) return prev;
+        const next = updater(prev);
+        latestDataRef.current = next;
+        return next;
+      });
+      if (getStorageMode() === 'SUPABASE') {
+        const nowIso = new Date().toISOString();
+        setSyncState((prev) => ({
+          ...prev,
+          lastSyncedAt: nowIso,
+          pendingQueueCount: readOfflineQueue().length,
+        }));
+        if (cacheWriteTimerRef.current) clearTimeout(cacheWriteTimerRef.current);
+        cacheWriteTimerRef.current = setTimeout(() => {
+          if (latestDataRef.current) {
+            writeCloudCacheSnapshot(latestDataRef.current);
+          }
+        }, 200);
+      }
+    },
+    []
+  );
 
   const refresh = React.useCallback(async () => {
     if (refreshInFlightRef.current) {
@@ -286,6 +338,8 @@ export function App() {
     const unsubscribe = subscribeToCloudRealtime(
       () => {
         if (isCloudBulkOperationActive()) return;
+        // Skip full cloud reload for Realtime echoes caused by this device's own edits
+        if (Date.now() - lastLocalMutationAtRef.current < 3500) return;
         void refresh();
       },
       (status) => {
@@ -470,7 +524,7 @@ export function App() {
 
   async function handleSaveSale(saleInput: Omit<Sale, 'id' | 'invoiceNo'>) {
     const saved = await createSale(saleInput);
-    await refresh();
+    applyLocalSnapshotMutation((prev) => withCreatedSale(prev, saved, true));
     return saved;
   }
 
@@ -479,13 +533,13 @@ export function App() {
     saleInput: Omit<Sale, 'id' | 'invoiceNo'> & { invoiceNo?: string }
   ) {
     const updated = await updateSale(saleId, saleInput);
-    await refresh();
+    applyLocalSnapshotMutation((prev) => withUpdatedSale(prev, saleId, updated));
     return updated;
   }
 
   async function handleDeleteSale(saleId: string) {
     await deleteSale(saleId);
-    await refresh();
+    applyLocalSnapshotMutation((prev) => withDeletedSale(prev, saleId));
   }
 
   function handleStartEditSale(sale: Sale) {
@@ -508,7 +562,7 @@ export function App() {
       loyaltyPoints: 0,
       notes: 'Created from POS',
     });
-    await refresh();
+    applyLocalSnapshotMutation((prev) => withUpsertedParty(prev, saved));
     return saved;
   }
 
@@ -516,13 +570,13 @@ export function App() {
     item: Omit<Item, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }
   ) {
     const saved = await upsertItem(item);
-    await refresh();
+    applyLocalSnapshotMutation((prev) => withUpsertedItem(prev, saved));
     return saved;
   }
 
   async function handleDeleteItem(id: string) {
     await deleteItem(id);
-    await refresh();
+    applyLocalSnapshotMutation((prev) => withDeletedItem(prev, id));
   }
 
   async function handleBulkImport(rows: Array<Omit<Item, 'id' | 'createdAt' | 'updatedAt'>>) {
@@ -532,7 +586,7 @@ export function App() {
   }
 
   async function handleQueueTags(item: Item, qty: number, source: 'ITEM' | 'MANUAL' = 'ITEM') {
-    await queueTags([
+    const queued = await queueTags([
       {
         itemId: item.id,
         barcode: item.barcode,
@@ -544,7 +598,7 @@ export function App() {
         source,
       },
     ]);
-    await refresh();
+    applyLocalSnapshotMutation((prev) => withQueuedTags(prev, queued));
   }
 
   async function handleSavePurchase(
@@ -552,6 +606,7 @@ export function App() {
     queueTagsAfterSave: boolean
   ) {
     const saved = await createPurchase(purchaseInput);
+    let queuedTags: Awaited<ReturnType<typeof queueTags>> = [];
     if (queueTagsAfterSave) {
       const entries = saved.items
         .filter((l) => l.qty > 0)
@@ -568,9 +623,12 @@ export function App() {
             source: 'PURCHASE' as const,
           };
         });
-      await queueTags(entries);
+      queuedTags = await queueTags(entries);
     }
-    await refresh();
+    applyLocalSnapshotMutation((prev) => {
+      const next = withCreatedPurchase(prev, saved, true);
+      return queuedTags.length > 0 ? withQueuedTags(next, queuedTags) : next;
+    });
     return saved;
   }
 
@@ -588,26 +646,26 @@ export function App() {
         source: 'PURCHASE' as const,
       };
     });
-    await queueTags(entries);
-    await refresh();
+    const queued = await queueTags(entries);
+    applyLocalSnapshotMutation((prev) => withQueuedTags(prev, queued));
   }
 
   async function handleSaveParty(
     party: Omit<Party, 'id' | 'createdAt' | 'currentBalance'> & { id?: string }
   ) {
     const saved = await upsertParty(party);
-    await refresh();
+    applyLocalSnapshotMutation((prev) => withUpsertedParty(prev, saved));
     return saved;
   }
 
   async function handleRecordPayment(payment: Omit<PaymentRecord, 'id'>) {
-    await recordPayment(payment);
-    await refresh();
+    const saved = await recordPayment(payment);
+    applyLocalSnapshotMutation((prev) => withRecordedPayment(prev, saved));
   }
 
   async function handleSaveSettings(settings: ShopSettings) {
     await saveSettings(settings);
-    await refresh();
+    applyLocalSnapshotMutation((prev) => ({ ...prev, settings }));
   }
 
   async function handleVyaparMigration(
@@ -701,19 +759,37 @@ export function App() {
             onQueueManualTag={(item, qty) => handleQueueTags(item, qty, 'MANUAL')}
             onUpdateQty={async (id, qty) => {
               await updateTagQueueQty(id, qty);
-              await refresh();
+              const safeQty = Math.max(1, Math.round(qty));
+              applyLocalSnapshotMutation((prev) => ({
+                ...prev,
+                tagQueue: prev.tagQueue.map((t) =>
+                  t.id === id ? { ...t, qtyToPrint: safeQty } : t
+                ),
+              }));
             }}
             onRemoveQueueEntry={async (id) => {
               await removeTagQueueEntry(id);
-              await refresh();
+              applyLocalSnapshotMutation((prev) => ({
+                ...prev,
+                tagQueue: prev.tagQueue.filter((t) => t.id !== id),
+              }));
             }}
             onMarkPrinted={async (ids) => {
               await markTagsPrinted(ids);
-              await refresh();
+              const idSet = new Set(ids);
+              applyLocalSnapshotMutation((prev) => ({
+                ...prev,
+                tagQueue: prev.tagQueue.map((t) =>
+                  idSet.has(t.id) ? { ...t, status: 'PRINTED' } : t
+                ),
+              }));
             }}
             onClearPrinted={async () => {
               await clearCompletedTagQueue();
-              await refresh();
+              applyLocalSnapshotMutation((prev) => ({
+                ...prev,
+                tagQueue: prev.tagQueue.filter((t) => t.status === 'PENDING'),
+              }));
             }}
             onSaveSettings={handleSaveSettings}
           />

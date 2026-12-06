@@ -5,6 +5,10 @@ import {
   applySaleEffectsToSnapshot,
   deleteSaleInSnapshot,
   updateSaleInSnapshot,
+  withCreatedSale,
+  withDeletedSale,
+  withRecordedPayment,
+  withUpdatedSale,
 } from './saleLedger';
 
 function makeBaseSnapshot(): AppDataSnapshot {
@@ -277,4 +281,99 @@ test('updateSaleInSnapshot preserves invoiceNo and accurately updates stock, pay
   // Cash reverted back to 1000, Bank credited +1350 -> 3350
   assert.equal(snap.cashAccounts[0].balance, 1000);
   assert.equal(snap.cashAccounts[2].balance, 3350);
+});
+
+test('immutable snapshot helpers (withCreatedSale, withUpdatedSale, withDeletedSale, withRecordedPayment) do not mutate previous snapshot', () => {
+  const prev = makeBaseSnapshot();
+  const createdSale: Sale = {
+    id: 'sale-3',
+    docType: 'SALE',
+    invoiceNo: '9971',
+    saleDate: '2026-12-06T12:00:00.000Z',
+    partyId: 'party-1',
+    customerName: 'Swati Gulve',
+    customerMobile: '9307786907',
+    pricingMode: 'RETAIL',
+    subtotal: 1400,
+    itemDiscountTotal: 0,
+    billDiscountValue: 0,
+    billDiscountType: 'FLAT',
+    billDiscountAmount: 0,
+    additionalCharges: 0,
+    netTotal: 1400,
+    amountReceived: 400,
+    balanceDue: 1000,
+    paymentMode: 'CASH',
+    paymentSplit: [],
+    remarks: '',
+    items: [
+      {
+        itemId: 'item-1',
+        barcode: 'ALP260',
+        itemName: 'ALPHINE NIGHTY',
+        sizeRange: 'M-XXL',
+        qty: 2,
+        unit: 'PCS',
+        unitPrice: 700,
+        discountValue: 0,
+        discountType: 'FLAT',
+        discountAmount: 0,
+        lineTotal: 1400,
+        purchasePriceSnapshot: 210,
+      },
+    ],
+  };
+
+  const afterCreate = withCreatedSale(prev, createdSale, true);
+  assert.equal(prev.sales.length, 0);
+  assert.equal(prev.items[0].currentStock, 20);
+  assert.equal(prev.parties[0].currentBalance, 100);
+  assert.equal(prev.settings.nextInvoiceNo, 9971);
+
+  assert.equal(afterCreate.sales.length, 1);
+  assert.equal(afterCreate.items[0].currentStock, 18);
+  assert.equal(afterCreate.parties[0].currentBalance, 1100);
+  assert.equal(afterCreate.cashAccounts[0].balance, 1400);
+  assert.equal(afterCreate.settings.nextInvoiceNo, 9972);
+
+  const afterPay = withRecordedPayment(afterCreate, {
+    id: 'pay-imm-1',
+    paymentType: 'PAYMENT_IN',
+    paymentDate: '2026-12-06T12:30:00.000Z',
+    partyId: 'party-1',
+    partyName: 'Swati Gulve',
+    cashAccountId: 'acct-upi',
+    saleId: 'sale-3',
+    amount: 500,
+    mode: 'PHONEPE',
+    notes: 'Part payment',
+  });
+  assert.equal(afterCreate.parties[0].currentBalance, 1100);
+  assert.equal(afterPay.parties[0].currentBalance, 600);
+  assert.equal(afterPay.sales[0].balanceDue, 500);
+  assert.equal(afterPay.cashAccounts[1].balance, 1000);
+
+  const editedSale: Sale = {
+    ...createdSale,
+    netTotal: 700,
+    amountReceived: 700,
+    balanceDue: 0,
+    paymentMode: 'CARD',
+    items: [{ ...createdSale.items[0], qty: 1, lineTotal: 700 }],
+  };
+  const afterUpdate = withUpdatedSale(afterPay, 'sale-3', editedSale);
+  assert.equal(afterPay.items[0].currentStock, 18);
+  assert.equal(afterUpdate.items[0].currentStock, 19);
+  assert.equal(afterUpdate.payments.length, 0);
+  assert.equal(afterUpdate.parties[0].currentBalance, 100);
+  assert.equal(afterUpdate.cashAccounts[0].balance, 1000);
+  assert.equal(afterUpdate.cashAccounts[1].balance, 500);
+  assert.equal(afterUpdate.cashAccounts[2].balance, 2700);
+
+  const afterDelete = withDeletedSale(afterUpdate, 'sale-3');
+  assert.equal(afterUpdate.sales.length, 1);
+  assert.equal(afterDelete.sales.length, 0);
+  assert.equal(afterDelete.items[0].currentStock, 20);
+  assert.equal(afterDelete.parties[0].currentBalance, 100);
+  assert.equal(afterDelete.cashAccounts[2].balance, 2000);
 });

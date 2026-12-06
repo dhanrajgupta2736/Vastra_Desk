@@ -10,6 +10,16 @@ import { renderInvoicePngDataUrl } from './invoiceImage';
 
 const BRIDGE_URL = 'http://127.0.0.1:17440';
 
+function canReachLocalBridge(): boolean {
+  if (typeof window === 'undefined') return true;
+  if ((window as unknown as { kstDesktop?: { isDesktop?: boolean } }).kstDesktop?.isDesktop) {
+    return true;
+  }
+  const host = window.location?.hostname || '';
+  // Allow localhost, 127.0.0.1, or empty host (file:// in Electron); skip remote domains (e.g. mobile PWA)
+  return !host || host === 'localhost' || host === '127.0.0.1';
+}
+
 export type WhatsAppConnectionStatus =
   | 'DISCONNECTED'
   | 'CONNECTING'
@@ -78,6 +88,15 @@ export function formatPartyReminderMessage(party: Party, settings: ShopSettings)
 }
 
 export async function getWhatsAppStatus(): Promise<WhatsAppState> {
+  if (!canReachLocalBridge()) {
+    return {
+      status: 'BRIDGE_OFFLINE',
+      qrDataUrl: null,
+      phoneNumber: null,
+      name: null,
+      lastError: 'Local PC bridge is only reachable on the shop PC.',
+    };
+  }
   try {
     const res = await fetch(`${BRIDGE_URL}/wa/status`, {
       signal: AbortSignal.timeout(1200),
@@ -229,37 +248,39 @@ export async function sendWhatsAppSmart(
   }
 
   // 2. Local PC Paced QR Bridge (sends Vyapar-style Invoice PNG + caption with anti-flagging pacing)
-  try {
-    const status = await getWhatsAppStatus();
-    if (status.status === 'CONNECTED') {
-      let imageBase64: string | undefined;
-      if (sale && settings) {
-        const dataUrl = renderInvoicePngDataUrl(sale, settings, context);
-        if (dataUrl && dataUrl.startsWith('data:image/png;base64,')) {
-          imageBase64 = dataUrl.slice('data:image/png;base64,'.length);
+  if (canReachLocalBridge()) {
+    try {
+      const status = await getWhatsAppStatus();
+      if (status.status === 'CONNECTED') {
+        let imageBase64: string | undefined;
+        if (sale && settings) {
+          const dataUrl = renderInvoicePngDataUrl(sale, settings, context);
+          if (dataUrl && dataUrl.startsWith('data:image/png;base64,')) {
+            imageBase64 = dataUrl.slice('data:image/png;base64,'.length);
+          }
         }
-      }
-      const res = await fetch(`${BRIDGE_URL}/wa/send`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ mobile: digits, text, imageBase64 }),
-        signal: AbortSignal.timeout(25000),
-      });
-      const json = (await res.json()) as {
-        ok?: boolean;
-        notOnWhatsApp?: boolean;
-        error?: string;
-      };
-      if (res.ok && json.ok) {
-        if (json.notOnWhatsApp) {
-          return { method: 'SKIPPED', ok: true, notOnWhatsApp: true };
+        const res = await fetch(`${BRIDGE_URL}/wa/send`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ mobile: digits, text, imageBase64 }),
+          signal: AbortSignal.timeout(25000),
+        });
+        const json = (await res.json()) as {
+          ok?: boolean;
+          notOnWhatsApp?: boolean;
+          error?: string;
+        };
+        if (res.ok && json.ok) {
+          if (json.notOnWhatsApp) {
+            return { method: 'SKIPPED', ok: true, notOnWhatsApp: true };
+          }
+          return { method: 'DIRECT', ok: true };
         }
-        return { method: 'DIRECT', ok: true };
+        return { method: 'DIRECT', ok: false, error: json.error || 'WhatsApp send failed' };
       }
-      return { method: 'DIRECT', ok: false, error: json.error || 'WhatsApp send failed' };
+    } catch {
+      // fallback cleanly to wa.me below
     }
-  } catch {
-    // fallback cleanly to wa.me below
   }
 
   // 3. Zero-ban manual wa.me fallback

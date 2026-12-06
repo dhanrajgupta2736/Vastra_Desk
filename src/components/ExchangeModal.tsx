@@ -218,13 +218,21 @@ export const ExchangeModal: React.FC<ExchangeModalProps> = ({
         remarks,
       });
       const saved = await onSaveExchange(payload);
-      let printed = false;
       const party = saved.partyId
         ? data.parties.find((p) => p.id === saved.partyId)
         : undefined;
+      const neededBarcodes = new Set(saved.items.map((l) => l.barcode.toUpperCase()));
       const itemMrpByBarcode: Record<string, number> = {};
-      for (const it of data.items) {
-        itemMrpByBarcode[it.barcode.toUpperCase()] = it.mrp;
+      for (
+        let i = 0;
+        i < data.items.length && Object.keys(itemMrpByBarcode).length < neededBarcodes.size;
+        i += 1
+      ) {
+        const it = data.items[i];
+        const code = it.barcode.toUpperCase();
+        if (neededBarcodes.has(code)) {
+          itemMrpByBarcode[code] = it.mrp;
+        }
       }
       const receiptCtx = {
         customerAddress: party?.address,
@@ -233,34 +241,24 @@ export const ExchangeModal: React.FC<ExchangeModalProps> = ({
           : saved.balanceDue,
         itemMrpByBarcode,
       };
+      const settingsSnapshot = data.settings;
+      const hasMobile = saved.customerMobile.replace(/\D/g, '').length >= 10;
 
       if (andPrint) {
-        const res = await printReceipt(saved, data.settings, true, receiptCtx);
-        printed = res.success;
+        void printReceipt(saved, settingsSnapshot, true, receiptCtx);
       }
-
-      let waNote: string | undefined;
-      if (saved.customerMobile.replace(/\D/g, '').length >= 10) {
-        const waMsg = formatBillWhatsAppMessage(saved, data.settings);
-        const waRes = await sendWhatsAppSmart(
+      if (hasMobile) {
+        const waMsg = formatBillWhatsAppMessage(saved, settingsSnapshot);
+        void sendWhatsAppSmart(
           saved.customerMobile,
           waMsg,
-          data.settings,
+          settingsSnapshot,
           saved,
           receiptCtx
         );
-        waNote = waRes.notOnWhatsApp
-          ? 'Number not on WA'
-          : waRes.ok
-            ? waRes.method === 'CLOUD_API'
-              ? 'WA Cloud Sent'
-              : waRes.method === 'DIRECT'
-                ? 'WA Sent'
-                : 'WA Opened'
-            : `WA Failed: ${waRes.error || 'Error'}`;
       }
 
-      onComplete?.(saved, printed, waNote);
+      onComplete?.(saved, andPrint, hasMobile ? 'WA Queued' : undefined);
       onClose();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to save exchange bill');

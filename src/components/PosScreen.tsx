@@ -248,17 +248,26 @@ export const PosScreen: React.FC<PosScreenProps> = ({
 
   function filterItems(query: string): Item[] {
     const q = query.trim().toLowerCase();
-    if (!q) return data.items.filter((i) => i.isActive).slice(0, 12);
-    return data.items
-      .filter(
-        (i) =>
-          i.isActive &&
-          (i.barcode.toLowerCase().includes(q) ||
-            i.name.toLowerCase().includes(q) ||
-            i.category.toLowerCase().includes(q) ||
-            i.sizeRange.toLowerCase().includes(q))
-      )
-      .slice(0, 15);
+    const out: Item[] = [];
+    if (!q) {
+      for (let i = 0; i < data.items.length && out.length < 12; i += 1) {
+        if (data.items[i].isActive) out.push(data.items[i]);
+      }
+      return out;
+    }
+    for (let i = 0; i < data.items.length && out.length < 15; i += 1) {
+      const it = data.items[i];
+      if (!it.isActive) continue;
+      if (
+        it.barcode.toLowerCase().includes(q) ||
+        it.name.toLowerCase().includes(q) ||
+        it.category.toLowerCase().includes(q) ||
+        it.sizeRange.toLowerCase().includes(q)
+      ) {
+        out.push(it);
+      }
+    }
+    return out;
   }
 
   const matchingItems = React.useMemo(() => filterItems(scanInput), [scanInput, data.items]);
@@ -519,12 +528,15 @@ export const PosScreen: React.FC<PosScreenProps> = ({
           ? await onUpdateSale(activeTab.editingSaleId, salePayload)
           : await onSaveSale(salePayload);
 
-      const notes: string[] = [isEditing ? `Updated #${saved.invoiceNo}` : `Saved #${saved.invoiceNo}`];
-
       const party = saved.partyId ? data.parties.find((p) => p.id === saved.partyId) : undefined;
+      const neededBarcodes = new Set(saved.items.map((l) => l.barcode.toUpperCase()));
       const itemMrpByBarcode: Record<string, number> = {};
-      for (const it of data.items) {
-        itemMrpByBarcode[it.barcode.toUpperCase()] = it.mrp;
+      for (let i = 0; i < data.items.length && Object.keys(itemMrpByBarcode).length < neededBarcodes.size; i += 1) {
+        const it = data.items[i];
+        const code = it.barcode.toUpperCase();
+        if (neededBarcodes.has(code)) {
+          itemMrpByBarcode[code] = it.mrp;
+        }
       }
       const receiptCtx = {
         customerAddress: party?.address,
@@ -536,65 +548,83 @@ export const PosScreen: React.FC<PosScreenProps> = ({
         itemMrpByBarcode,
       };
 
-      if (andPrint) {
-        const res = await printReceipt(saved, data.settings, true, receiptCtx);
-        if (!res.success && res.failureReason) {
-          notes.push(`Print: ${res.failureReason}`);
-        } else {
-          notes.push('Printed');
-        }
-      }
-
+      const settingsSnapshot = data.settings;
       const mobileDigits = saved.customerMobile.replace(/\D/g, '');
-      if (mobileDigits.length >= 10) {
-        const waMsg = formatBillWhatsAppMessage(saved, data.settings);
-        const waRes = await sendWhatsAppSmart(
-          saved.customerMobile,
-          waMsg,
-          data.settings,
-          saved,
-          receiptCtx
-        );
-        if (waRes.notOnWhatsApp) {
-          setWaFailedAlert(null);
-          notes.push('Number not on WA');
-        } else if (waRes.ok) {
-          setWaFailedAlert(null);
-          notes.push(
-            waRes.method === 'CLOUD_API'
-              ? 'WA Cloud Sent'
-              : waRes.method === 'DIRECT'
-                ? 'WA Sent'
-                : 'WA Opened'
-          );
-        } else {
-          const errText = waRes.error || 'WhatsApp send failed';
-          notes.push(`WA Failed: ${errText}`);
-          setWaFailedAlert({
-            sale: saved,
-            mobile: saved.customerMobile,
-            message: waMsg,
-            receiptCtx,
-            error: errText,
-          });
-        }
-      }
+      const baseLabel = isEditing ? `Updated #${saved.invoiceNo}` : `Saved #${saved.invoiceNo}`;
+      showBanner(
+        mobileDigits.length >= 10
+          ? `${baseLabel}${andPrint ? ' · Printing' : ''} · Sending WA...`
+          : `${baseLabel}${andPrint ? ' · Printing...' : ''}`
+      );
 
-      showBanner(notes.join(' · '));
-
+      // Clear POS bill immediately after DB commit so the cashier never waits on printer spooling or WhatsApp delivery
       setReceivedTouched((prev) => ({ ...prev, [activeTab.tabId]: false }));
       if (tabs.length > 1) {
         closeBillTab(activeTab.tabId);
       } else {
         const nextBlank = createEmptyBillTab(
           isEditing
-            ? data.settings.nextInvoiceNo
-            : Number(saved.invoiceNo) + 1 || data.settings.nextInvoiceNo + 1
+            ? settingsSnapshot.nextInvoiceNo
+            : Number(saved.invoiceNo) + 1 || settingsSnapshot.nextInvoiceNo + 1
         );
         setTabs([nextBlank]);
         setActiveTabId(nextBlank.tabId);
       }
       setTimeout(() => scanRef.current?.focus(), 60);
+
+      if (andPrint || mobileDigits.length >= 10) {
+        void (async () => {
+          const notes: string[] = [baseLabel];
+          if (andPrint) {
+            try {
+              const res = await printReceipt(saved, settingsSnapshot, true, receiptCtx);
+              if (!res.success && res.failureReason) {
+                notes.push(`Print: ${res.failureReason}`);
+              } else {
+                notes.push('Printed');
+              }
+            } catch {
+              notes.push('Print failed');
+            }
+          }
+
+          if (mobileDigits.length >= 10) {
+            const waMsg = formatBillWhatsAppMessage(saved, settingsSnapshot);
+            const waRes = await sendWhatsAppSmart(
+              saved.customerMobile,
+              waMsg,
+              settingsSnapshot,
+              saved,
+              receiptCtx
+            );
+            if (waRes.notOnWhatsApp) {
+              setWaFailedAlert(null);
+              notes.push('Number not on WA');
+            } else if (waRes.ok) {
+              setWaFailedAlert(null);
+              notes.push(
+                waRes.method === 'CLOUD_API'
+                  ? 'WA Cloud Sent'
+                  : waRes.method === 'DIRECT'
+                    ? 'WA Sent'
+                    : 'WA Opened'
+              );
+            } else {
+              const errText = waRes.error || 'WhatsApp send failed';
+              notes.push(`WA Failed: ${errText}`);
+              setWaFailedAlert({
+                sale: saved,
+                mobile: saved.customerMobile,
+                message: waMsg,
+                receiptCtx,
+                error: errText,
+              });
+            }
+          }
+
+          showBanner(notes.join(' · '));
+        })();
+      }
     } catch (err) {
       showBanner(err instanceof Error ? err.message : 'Failed to save bill');
     } finally {

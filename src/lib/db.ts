@@ -15,6 +15,8 @@ import type {
 import { round2 } from './calculations';
 import { getExchangeRefInvoiceNo } from './exchange';
 import {
+  applyPaymentEffectsToSnapshot,
+  applyPurchaseEffectsToSnapshot,
   applySaleEffectsToSnapshot,
   deleteSaleInSnapshot,
   mapPaymentModeToAccountType,
@@ -997,6 +999,7 @@ export async function createSale(input: Omit<Sale, 'id' | 'invoiceNo'> & { invoi
       ...input,
       id: data.id,
       invoiceNo: data.invoiceNo,
+      balanceDue: round2(Math.max(0, input.netTotal - input.amountReceived)),
     };
   } catch (err) {
     if (!isLikelyNetworkError(err)) throw err;
@@ -1013,122 +1016,211 @@ export async function createSale(input: Omit<Sale, 'id' | 'invoiceNo'> & { invoi
   }
 }
 
-async function adjustSupabaseCashAccountByType(
-  sb: SupabaseClient,
-  accountType: CashAccount['accountType'],
+interface LedgerDeltaBundle {
+  itemDeltas: Map<string, number>;
+  partyDeltas: Map<string, number>;
+  cashIdDeltas: Map<string, number>;
+  cashTypeDeltas: Map<CashAccount['accountType'], number>;
+}
+
+interface LedgerDeltaRows {
+  items: Array<{ id: string; current_stock: number | string }>;
+  parties: Array<{ id: string; current_balance: number | string }>;
+  cashAccounts: Array<{ id: string; account_type: CashAccount['accountType']; balance: number | string }>;
+}
+
+function addLedgerDelta<K>(
+  map: Map<K, number>,
+  key: K | null | undefined,
   delta: number
-): Promise<void> {
-  if (!delta) return;
-  const { data: accts } = await sb
-    .from('cash_accounts')
-    .select('id, balance')
-    .eq('account_type', accountType)
-    .limit(1);
-  const acct = accts?.[0];
-  if (acct) {
-    await sb
-      .from('cash_accounts')
-      .update({ balance: round2(Number(acct.balance) + delta) })
-      .eq('id', acct.id);
+): void {
+  if (!key || !delta) return;
+  const next = round2((map.get(key) ?? 0) + delta);
+  if (Math.abs(next) < 0.0001) {
+    map.delete(key);
+  } else {
+    map.set(key, next);
   }
 }
 
-async function reverseSupabaseSaleEffects(sb: SupabaseClient, saleId: string): Promise<{ invoiceNo: string }> {
-  const [{ data: existingSale, error: saleErr }, { data: existingItems }, { data: linkedPayments }] =
-    await Promise.all([
-      sb.from('sales').select('*').eq('id', saleId).single(),
-      sb.from('sale_items').select('*').eq('sale_id', saleId),
-      sb
-        .from('payments')
-        .select('*')
-        .eq('sale_id', saleId)
-        .eq('payment_type', 'PAYMENT_IN'),
-    ]);
-  if (saleErr || !existingSale) throw saleErr ?? new Error('Bill not found');
+function createEmptyDeltaBundle(): LedgerDeltaBundle {
+  return {
+    itemDeltas: new Map(),
+    partyDeltas: new Map(),
+    cashIdDeltas: new Map(),
+    cashTypeDeltas: new Map(),
+  };
+}
 
-  // 1. Restore stock
-  for (const line of existingItems ?? []) {
-    if (!line.item_id) continue;
-    const { data: item } = await sb
-      .from('items')
-      .select('current_stock')
-      .eq('id', line.item_id)
-      .single();
-    if (item) {
-      await sb
+async function fetchInBatchesById<T>(
+  ids: string[],
+  fetchChunk: (chunkIds: string[]) => PromiseLike<{ data: T[] | null; error: unknown }>
+): Promise<T[]> {
+  if (ids.length === 0) return [];
+  const chunkSize = 200;
+  const chunks: string[][] = [];
+  for (let i = 0; i < ids.length; i += chunkSize) {
+    chunks.push(ids.slice(i, i + chunkSize));
+  }
+  const results = await Promise.all(chunks.map((c) => fetchChunk(c)));
+  const rows: T[] = [];
+  for (const res of results) {
+    if (res.error) throw res.error;
+    if (res.data) rows.push(...res.data);
+  }
+  return rows;
+}
+
+async function fetchLedgerDeltaRows(
+  sb: SupabaseClient,
+  deltas: LedgerDeltaBundle
+): Promise<LedgerDeltaRows> {
+  const itemIds = [...deltas.itemDeltas.keys()];
+  const partyIds = [...deltas.partyDeltas.keys()];
+  const needCash = deltas.cashIdDeltas.size > 0 || deltas.cashTypeDeltas.size > 0;
+
+  const [items, parties, cashRes] = await Promise.all([
+    fetchInBatchesById<{ id: string; current_stock: number | string }>(itemIds, (chunk) =>
+      sb.from('items').select('id, current_stock').in('id', chunk)
+    ),
+    fetchInBatchesById<{ id: string; current_balance: number | string }>(partyIds, (chunk) =>
+      sb.from('parties').select('id, current_balance').in('id', chunk)
+    ),
+    needCash
+      ? sb.from('cash_accounts').select('id, account_type, balance')
+      : Promise.resolve({ data: [], error: null }),
+  ]);
+
+  if (cashRes.error) throw cashRes.error;
+  return {
+    items,
+    parties,
+    cashAccounts: (cashRes.data ?? []) as LedgerDeltaRows['cashAccounts'],
+  };
+}
+
+async function commitLedgerDeltaUpdates(
+  sb: SupabaseClient,
+  rows: LedgerDeltaRows,
+  deltas: LedgerDeltaBundle
+): Promise<void> {
+  const now = new Date().toISOString();
+  const updates: PromiseLike<{ error: unknown }>[] = [];
+
+  for (const row of rows.items) {
+    const delta = deltas.itemDeltas.get(row.id) ?? 0;
+    if (Math.abs(delta) < 0.0001) continue;
+    updates.push(
+      sb
         .from('items')
         .update({
-          current_stock: round2(Number(item.current_stock) + Number(line.qty)),
-          updated_at: new Date().toISOString(),
+          current_stock: round2(Number(row.current_stock) + delta),
+          updated_at: now,
         })
-        .eq('id', line.item_id);
+        .eq('id', row.id)
+    );
+  }
+
+  for (const row of rows.parties) {
+    const delta = deltas.partyDeltas.get(row.id) ?? 0;
+    if (Math.abs(delta) < 0.005) continue;
+    updates.push(
+      sb
+        .from('parties')
+        .update({
+          current_balance: round2(Number(row.current_balance) + delta),
+          updated_at: now,
+        })
+        .eq('id', row.id)
+    );
+  }
+
+  if (deltas.cashIdDeltas.size > 0 || deltas.cashTypeDeltas.size > 0) {
+    const combinedCashDeltas = new Map<string, number>();
+    for (const [acctId, delta] of deltas.cashIdDeltas.entries()) {
+      addLedgerDelta(combinedCashDeltas, acctId, delta);
+    }
+    for (const [acctType, delta] of deltas.cashTypeDeltas.entries()) {
+      const acct = rows.cashAccounts.find((a) => a.account_type === acctType);
+      if (acct) {
+        addLedgerDelta(combinedCashDeltas, acct.id, delta);
+      }
+    }
+    for (const acct of rows.cashAccounts) {
+      const delta = combinedCashDeltas.get(acct.id) ?? 0;
+      if (Math.abs(delta) < 0.005) continue;
+      updates.push(
+        sb
+          .from('cash_accounts')
+          .update({ balance: round2(Number(acct.balance) + delta) })
+          .eq('id', acct.id)
+      );
     }
   }
 
-  // 2. Reverse linked PAYMENT_IN records
+  if (updates.length === 0) return;
+  const results = await Promise.all(updates);
+  for (const res of results) {
+    if (res.error) throw res.error;
+  }
+}
+
+function collectSaleReverseDeltas(
+  existingSale: {
+    invoice_no: string;
+    party_id: string | null;
+    balance_due: number | string;
+    amount_received: number | string;
+    net_total: number | string;
+    payment_mode: string;
+    payment_split: Array<{ mode: string; amount: number }> | null;
+  },
+  existingItems: Array<{ item_id: string | null; qty: number | string }>,
+  linkedPayments: Array<{ cash_account_id: string | null; amount: number | string; mode: string }>,
+  deltas: LedgerDeltaBundle = createEmptyDeltaBundle()
+): LedgerDeltaBundle {
+  for (const line of existingItems) {
+    addLedgerDelta(deltas.itemDeltas, line.item_id, Number(line.qty));
+  }
+
   let linkedSum = 0;
-  for (const pay of linkedPayments ?? []) {
+  for (const pay of linkedPayments) {
     const amt = Number(pay.amount);
     linkedSum = round2(linkedSum + amt);
     if (pay.cash_account_id) {
-      const { data: a } = await sb
-        .from('cash_accounts')
-        .select('balance')
-        .eq('id', pay.cash_account_id)
-        .single();
-      if (a) {
-        await sb
-          .from('cash_accounts')
-          .update({ balance: round2(Number(a.balance) - amt) })
-          .eq('id', pay.cash_account_id);
-      }
+      addLedgerDelta(deltas.cashIdDeltas, pay.cash_account_id, -amt);
     } else {
-      await adjustSupabaseCashAccountByType(sb, mapPaymentModeToAccountType(pay.mode), -amt);
+      addLedgerDelta(deltas.cashTypeDeltas, mapPaymentModeToAccountType(pay.mode), -amt);
     }
   }
-  if ((linkedPayments ?? []).length > 0) {
-    await sb.from('payments').delete().eq('sale_id', saleId).eq('payment_type', 'PAYMENT_IN');
-  }
 
-  // 3. Reverse remaining party receivable
   const oldBalanceDue = Number(existingSale.balance_due);
   if (existingSale.party_id && oldBalanceDue > 0) {
-    const { data: p } = await sb
-      .from('parties')
-      .select('current_balance')
-      .eq('id', existingSale.party_id)
-      .single();
-    if (p) {
-      await sb
-        .from('parties')
-        .update({
-          current_balance: round2(Number(p.current_balance) - oldBalanceDue),
-          updated_at: new Date().toISOString(),
-        })
-        .eq('id', existingSale.party_id);
-    }
+    addLedgerDelta(deltas.partyDeltas, existingSale.party_id, -oldBalanceDue);
   }
 
-  // 4. Reverse original sale cash accounts
   const oldReceivedAtSale = round2(
-    Math.min(Math.max(0, Number(existingSale.amount_received) - linkedSum), Math.max(0, Number(existingSale.net_total)))
+    Math.min(
+      Math.max(0, Number(existingSale.amount_received) - linkedSum),
+      Math.max(0, Number(existingSale.net_total))
+    )
   );
-  const oldSplit = (existingSale.payment_split ?? []) as Array<{ mode: string; amount: number }>;
+  const oldSplit = existingSale.payment_split ?? [];
   if (existingSale.payment_mode === 'SPLIT' && oldSplit.length > 0) {
     for (const s of oldSplit) {
       if (s.mode !== 'CREDIT' && Number(s.amount) > 0) {
-        await adjustSupabaseCashAccountByType(sb, mapPaymentModeToAccountType(s.mode), -Number(s.amount));
+        addLedgerDelta(deltas.cashTypeDeltas, mapPaymentModeToAccountType(s.mode), -Number(s.amount));
       }
     }
   } else if (existingSale.payment_mode !== 'CREDIT' && oldReceivedAtSale > 0) {
-    await adjustSupabaseCashAccountByType(
-      sb,
+    addLedgerDelta(
+      deltas.cashTypeDeltas,
       mapPaymentModeToAccountType(existingSale.payment_mode),
       -oldReceivedAtSale
     );
   }
 
-  return { invoiceNo: String(existingSale.invoice_no) };
+  return deltas;
 }
 
 export async function deleteSale(saleId: string): Promise<void> {
@@ -1140,7 +1232,51 @@ export async function deleteSale(saleId: string): Promise<void> {
     return;
   }
 
-  await reverseSupabaseSaleEffects(sb, saleId);
+  // Batch 1: load bill, items, and linked PAYMENT_IN receipts together
+  const [{ data: existingSale, error: saleErr }, { data: existingItems, error: itemsErr }, { data: linkedPayments, error: payErr }] =
+    await Promise.all([
+      sb
+        .from('sales')
+        .select('invoice_no, party_id, balance_due, amount_received, net_total, payment_mode, payment_split')
+        .eq('id', saleId)
+        .single(),
+      sb.from('sale_items').select('item_id, qty').eq('sale_id', saleId),
+      sb
+        .from('payments')
+        .select('cash_account_id, amount, mode')
+        .eq('sale_id', saleId)
+        .eq('payment_type', 'PAYMENT_IN'),
+    ]);
+  if (saleErr || !existingSale) throw saleErr ?? new Error('Bill not found');
+  if (itemsErr) throw itemsErr;
+  if (payErr) throw payErr;
+
+  const reverseDeltas = collectSaleReverseDeltas(
+    existingSale,
+    existingItems ?? [],
+    linkedPayments ?? []
+  );
+
+  // Batch 2: fetch all affected stocks, party, and cash accounts in parallel
+  const rows = await fetchLedgerDeltaRows(sb, reverseDeltas);
+
+  // Batch 3: commit all stock/party/cash restorations and delete linked payments in parallel
+  const hasLinkedPayments = (linkedPayments ?? []).length > 0;
+  await Promise.all([
+    commitLedgerDeltaUpdates(sb, rows, reverseDeltas),
+    hasLinkedPayments
+      ? sb
+          .from('payments')
+          .delete()
+          .eq('sale_id', saleId)
+          .eq('payment_type', 'PAYMENT_IN')
+          .then((res) => {
+            if (res.error) throw res.error;
+          })
+      : Promise.resolve(),
+  ]);
+
+  // Batch 4: remove the sale row (cascade removes sale_items)
   const { error } = await sb.from('sales').delete().eq('id', saleId);
   if (error) throw error;
 }
@@ -1157,108 +1293,117 @@ export async function updateSale(
     return updated;
   }
 
-  const { invoiceNo: existingInvoiceNo } = await reverseSupabaseSaleEffects(sb, saleId);
-  const invoiceNo = input.invoiceNo?.trim() || existingInvoiceNo;
+  // Batch 1: read existing sale state & line items
+  const [{ data: existingSale, error: saleErr }, { data: existingItems, error: itemsErr }, { data: linkedPayments, error: payErr }] =
+    await Promise.all([
+      sb
+        .from('sales')
+        .select('invoice_no, party_id, balance_due, amount_received, net_total, payment_mode, payment_split')
+        .eq('id', saleId)
+        .single(),
+      sb.from('sale_items').select('item_id, qty').eq('sale_id', saleId),
+      sb
+        .from('payments')
+        .select('cash_account_id, amount, mode')
+        .eq('sale_id', saleId)
+        .eq('payment_type', 'PAYMENT_IN'),
+    ]);
+  if (saleErr || !existingSale) throw saleErr ?? new Error('Bill not found');
+  if (itemsErr) throw itemsErr;
+  if (payErr) throw payErr;
+
+  const invoiceNo = input.invoiceNo?.trim() || String(existingSale.invoice_no);
   const balanceDue = round2(Math.max(0, input.netTotal - input.amountReceived));
 
-  const { error: updErr } = await sb
-    .from('sales')
-    .update({
-      doc_type: input.docType,
-      invoice_no: invoiceNo,
-      sale_date: input.saleDate,
-      party_id: input.partyId ?? null,
-      customer_name: input.customerName || 'Walk-in Customer',
-      customer_mobile: input.customerMobile ?? '',
-      pricing_mode: input.pricingMode,
-      subtotal: input.subtotal,
-      item_discount_total: input.itemDiscountTotal,
-      bill_discount_value: input.billDiscountValue,
-      bill_discount_type: input.billDiscountType,
-      bill_discount_amount: input.billDiscountAmount,
-      additional_charges: input.additionalCharges,
-      net_total: input.netTotal,
-      amount_received: input.amountReceived,
-      balance_due: balanceDue,
-      payment_mode: input.paymentMode,
-      payment_split: input.paymentSplit ?? [],
-      remarks: input.remarks ?? '',
-    })
-    .eq('id', saleId);
-  if (updErr) throw updErr;
-
-  await sb.from('sale_items').delete().eq('sale_id', saleId);
-  if (input.items.length > 0) {
-    const itemRows = input.items.map((l) => ({
-      sale_id: saleId,
-      item_id: l.itemId ?? null,
-      barcode: l.barcode,
-      item_name: l.itemName,
-      size_range: l.sizeRange ?? '',
-      qty: l.qty,
-      unit: l.unit || 'PCS',
-      unit_price: l.unitPrice,
-      discount_value: l.discountValue,
-      discount_type: l.discountType,
-      discount_amount: l.discountAmount,
-      tax_rate: 0,
-      line_total: l.lineTotal,
-      purchase_price_snapshot: l.purchasePriceSnapshot ?? 0,
-    }));
-    const { error: itemsErr } = await sb.from('sale_items').insert(itemRows);
-    if (itemsErr) throw itemsErr;
-  }
-
-  // Apply updated stock, party balance, and cash accounts
+  // Combine reversal of old sale with application of edited sale so unchanged stocks/balances need 0 queries
+  const netDeltas = collectSaleReverseDeltas(
+    existingSale,
+    existingItems ?? [],
+    linkedPayments ?? []
+  );
   for (const line of input.items) {
-    if (!line.itemId) continue;
-    const { data: item } = await sb
-      .from('items')
-      .select('current_stock')
-      .eq('id', line.itemId)
-      .single();
-    if (item) {
-      await sb
-        .from('items')
-        .update({
-          current_stock: round2(Number(item.current_stock) - line.qty),
-          updated_at: new Date().toISOString(),
-        })
-        .eq('id', line.itemId);
-    }
+    addLedgerDelta(netDeltas.itemDeltas, line.itemId, -line.qty);
   }
-
   if (input.partyId && balanceDue > 0) {
-    const { data: p } = await sb
-      .from('parties')
-      .select('current_balance')
-      .eq('id', input.partyId)
-      .single();
-    if (p) {
-      await sb
-        .from('parties')
-        .update({
-          current_balance: round2(Number(p.current_balance) + balanceDue),
-          updated_at: new Date().toISOString(),
-        })
-        .eq('id', input.partyId);
-    }
+    addLedgerDelta(netDeltas.partyDeltas, input.partyId, balanceDue);
   }
-
   const effectiveReceived = round2(Math.min(Math.max(0, input.amountReceived), Math.max(0, input.netTotal)));
   if (input.paymentMode === 'SPLIT' && input.paymentSplit.length > 0) {
     for (const s of input.paymentSplit) {
       if (s.mode !== 'CREDIT' && s.amount > 0) {
-        await adjustSupabaseCashAccountByType(sb, mapPaymentModeToAccountType(s.mode), s.amount);
+        addLedgerDelta(netDeltas.cashTypeDeltas, mapPaymentModeToAccountType(s.mode), s.amount);
       }
     }
   } else if (input.paymentMode !== 'CREDIT' && effectiveReceived > 0) {
-    await adjustSupabaseCashAccountByType(
-      sb,
+    addLedgerDelta(
+      netDeltas.cashTypeDeltas,
       mapPaymentModeToAccountType(input.paymentMode),
       effectiveReceived
     );
   }
+
+  // Batch 2: update sales header, delete old sale_items/linked payments, AND fetch only changed stocks/balances in parallel
+  const [updRes, delItemsRes, delPaysRes, deltaRows] = await Promise.all([
+    sb
+      .from('sales')
+      .update({
+        doc_type: input.docType,
+        invoice_no: invoiceNo,
+        sale_date: input.saleDate,
+        party_id: input.partyId ?? null,
+        customer_name: input.customerName || 'Walk-in Customer',
+        customer_mobile: input.customerMobile ?? '',
+        pricing_mode: input.pricingMode,
+        subtotal: input.subtotal,
+        item_discount_total: input.itemDiscountTotal,
+        bill_discount_value: input.billDiscountValue,
+        bill_discount_type: input.billDiscountType,
+        bill_discount_amount: input.billDiscountAmount,
+        additional_charges: input.additionalCharges,
+        net_total: input.netTotal,
+        amount_received: input.amountReceived,
+        balance_due: balanceDue,
+        payment_mode: input.paymentMode,
+        payment_split: input.paymentSplit ?? [],
+        remarks: input.remarks ?? '',
+      })
+      .eq('id', saleId),
+    sb.from('sale_items').delete().eq('sale_id', saleId),
+    (linkedPayments ?? []).length > 0
+      ? sb.from('payments').delete().eq('sale_id', saleId).eq('payment_type', 'PAYMENT_IN')
+      : Promise.resolve({ error: null }),
+    fetchLedgerDeltaRows(sb, netDeltas),
+  ]);
+  if (updRes.error) throw updRes.error;
+  if (delItemsRes.error) throw delItemsRes.error;
+  if (delPaysRes.error) throw delPaysRes.error;
+
+  // Batch 3: insert new sale_items and apply all net stock/party/cash updates in parallel
+  const itemRows = input.items.map((l) => ({
+    sale_id: saleId,
+    item_id: l.itemId ?? null,
+    barcode: l.barcode,
+    item_name: l.itemName,
+    size_range: l.sizeRange ?? '',
+    qty: l.qty,
+    unit: l.unit || 'PCS',
+    unit_price: l.unitPrice,
+    discount_value: l.discountValue,
+    discount_type: l.discountType,
+    discount_amount: l.discountAmount,
+    tax_rate: 0,
+    line_total: l.lineTotal,
+    purchase_price_snapshot: l.purchasePriceSnapshot ?? 0,
+  }));
+
+  await Promise.all([
+    itemRows.length > 0
+      ? sb.from('sale_items').insert(itemRows).then((res) => {
+          if (res.error) throw res.error;
+        })
+      : Promise.resolve(),
+    commitLedgerDeltaUpdates(sb, deltaRows, netDeltas),
+  ]);
 
   return {
     ...input,
@@ -1287,31 +1432,7 @@ export async function createPurchase(
       balanceDue,
     };
 
-    for (const line of purchase.items) {
-      if (!line.itemId) continue;
-      const item = snap.items.find((i) => i.id === line.itemId);
-      if (item) {
-        item.currentStock = round2(item.currentStock + line.qty);
-        item.purchasePrice = line.purchaseRate;
-        if (line.retailPriceSnapshot > 0) item.retailPrice = line.retailPriceSnapshot;
-        if (line.wholesalePriceSnapshot > 0) item.wholesalePrice = line.wholesalePriceSnapshot;
-        item.updatedAt = new Date().toISOString();
-      }
-    }
-
-    if (purchase.partyId && balanceDue > 0) {
-      const party = snap.parties.find((p) => p.id === purchase.partyId);
-      if (party) {
-        party.currentBalance = round2(party.currentBalance - balanceDue);
-      }
-    }
-
-    if (purchase.paymentMode !== 'CREDIT' && purchase.amountPaid > 0) {
-      const t = mapPaymentModeToAccountType(purchase.paymentMode);
-      const acct = snap.cashAccounts.find((a) => a.accountType === t);
-      if (acct) acct.balance = round2(acct.balance - purchase.amountPaid);
-    }
-
+    applyPurchaseEffectsToSnapshot(snap, purchase);
     snap.purchases.unshift(purchase);
     writeLocalSnapshot(snap);
     return purchase;
@@ -1323,6 +1444,7 @@ export async function createPurchase(
     ...input,
     id: data.id,
     purchaseNo: data.purchaseNo,
+    balanceDue: round2(Math.max(0, input.totalAmount - input.amountPaid)),
   };
 }
 
@@ -1331,169 +1453,113 @@ export async function recordPayment(input: Omit<PaymentRecord, 'id'>): Promise<P
   if (!sb) {
     const snap = readLocalSnapshot();
     const rec: PaymentRecord = { ...input, id: makeUuid() };
-
-    if (rec.paymentType === 'PAYMENT_IN') {
-      if (rec.partyId) {
-        const party = snap.parties.find((p) => p.id === rec.partyId);
-        if (party) party.currentBalance = round2(party.currentBalance - rec.amount);
-      }
-      if (rec.saleId) {
-        const sale = snap.sales.find((s) => s.id === rec.saleId);
-        if (sale) {
-          sale.amountReceived = round2(sale.amountReceived + rec.amount);
-          sale.balanceDue = round2(Math.max(0, sale.netTotal - sale.amountReceived));
-        }
-      }
-      const acct =
-        snap.cashAccounts.find((a) => a.id === rec.cashAccountId) ??
-        snap.cashAccounts.find((a) => a.accountType === mapPaymentModeToAccountType(rec.mode));
-      if (acct) acct.balance = round2(acct.balance + rec.amount);
-    } else if (rec.paymentType === 'PAYMENT_OUT') {
-      if (rec.partyId) {
-        const party = snap.parties.find((p) => p.id === rec.partyId);
-        if (party) party.currentBalance = round2(party.currentBalance + rec.amount);
-      }
-      if (rec.purchaseId) {
-        const pur = snap.purchases.find((p) => p.id === rec.purchaseId);
-        if (pur) {
-          pur.amountPaid = round2(pur.amountPaid + rec.amount);
-          pur.balanceDue = round2(Math.max(0, pur.totalAmount - pur.amountPaid));
-        }
-      }
-      const acct =
-        snap.cashAccounts.find((a) => a.id === rec.cashAccountId) ??
-        snap.cashAccounts.find((a) => a.accountType === mapPaymentModeToAccountType(rec.mode));
-      if (acct) acct.balance = round2(acct.balance - rec.amount);
-    } else if (rec.paymentType === 'TRANSFER') {
-      const fromAcct = snap.cashAccounts.find((a) => a.id === rec.cashAccountId);
-      const toAcct = snap.cashAccounts.find((a) => a.id === rec.toCashAccountId);
-      if (fromAcct) fromAcct.balance = round2(fromAcct.balance - rec.amount);
-      if (toAcct) toAcct.balance = round2(toAcct.balance + rec.amount);
-    }
-
+    applyPaymentEffectsToSnapshot(snap, rec);
     snap.payments.unshift(rec);
     writeLocalSnapshot(snap);
     return rec;
   }
 
-  const { data, error } = await sb
-    .from('payments')
-    .insert({
-      payment_type: input.paymentType,
-      payment_date: input.paymentDate,
-      party_id: input.partyId ?? null,
-      party_name: input.partyName,
-      cash_account_id: input.cashAccountId ?? null,
-      to_cash_account_id: input.toCashAccountId ?? null,
-      sale_id: input.saleId ?? null,
-      purchase_id: input.purchaseId ?? null,
-      amount: input.amount,
-      mode: input.mode,
-      notes: input.notes,
-    })
-    .select()
-    .single();
-  if (error) throw error;
-
-  // Apply party / account balance updates cleanly
+  const deltas = createEmptyDeltaBundle();
   if (input.paymentType === 'PAYMENT_IN') {
-    if (input.partyId) {
-      const { data: p } = await sb.from('parties').select('current_balance').eq('id', input.partyId).single();
-      if (p) {
-        await sb
-          .from('parties')
-          .update({ current_balance: round2(Number(p.current_balance) - input.amount) })
-          .eq('id', input.partyId);
-      }
-    }
-    if (input.saleId) {
-      const { data: s } = await sb.from('sales').select('amount_received, net_total').eq('id', input.saleId).single();
-      if (s) {
-        const newRec = round2(Number(s.amount_received) + input.amount);
-        await sb
-          .from('sales')
-          .update({
-            amount_received: newRec,
-            balance_due: round2(Math.max(0, Number(s.net_total) - newRec)),
-          })
-          .eq('id', input.saleId);
-      }
-    }
+    addLedgerDelta(deltas.partyDeltas, input.partyId, -input.amount);
     if (input.cashAccountId) {
-      const { data: a } = await sb.from('cash_accounts').select('balance').eq('id', input.cashAccountId).single();
-      if (a) {
-        await sb
-          .from('cash_accounts')
-          .update({ balance: round2(Number(a.balance) + input.amount) })
-          .eq('id', input.cashAccountId);
-      }
+      addLedgerDelta(deltas.cashIdDeltas, input.cashAccountId, input.amount);
+    } else {
+      addLedgerDelta(deltas.cashTypeDeltas, mapPaymentModeToAccountType(input.mode), input.amount);
     }
   } else if (input.paymentType === 'PAYMENT_OUT') {
-    if (input.partyId) {
-      const { data: p } = await sb.from('parties').select('current_balance').eq('id', input.partyId).single();
-      if (p) {
-        await sb
-          .from('parties')
-          .update({ current_balance: round2(Number(p.current_balance) + input.amount) })
-          .eq('id', input.partyId);
-      }
-    }
+    addLedgerDelta(deltas.partyDeltas, input.partyId, input.amount);
     if (input.cashAccountId) {
-      const { data: a } = await sb.from('cash_accounts').select('balance').eq('id', input.cashAccountId).single();
-      if (a) {
-        await sb
-          .from('cash_accounts')
-          .update({ balance: round2(Number(a.balance) - input.amount) })
-          .eq('id', input.cashAccountId);
-      }
+      addLedgerDelta(deltas.cashIdDeltas, input.cashAccountId, -input.amount);
+    } else {
+      addLedgerDelta(deltas.cashTypeDeltas, mapPaymentModeToAccountType(input.mode), -input.amount);
     }
-  } else if (input.paymentType === 'TRANSFER' && input.cashAccountId && input.toCashAccountId) {
-    const [{ data: f }, { data: t }] = await Promise.all([
-      sb.from('cash_accounts').select('balance').eq('id', input.cashAccountId).single(),
-      sb.from('cash_accounts').select('balance').eq('id', input.toCashAccountId).single(),
-    ]);
-    if (f) {
-      await sb
-        .from('cash_accounts')
-        .update({ balance: round2(Number(f.balance) - input.amount) })
-        .eq('id', input.cashAccountId);
-    }
-    if (t) {
-      await sb
-        .from('cash_accounts')
-        .update({ balance: round2(Number(t.balance) + input.amount) })
-        .eq('id', input.toCashAccountId);
-    }
+  } else if (input.paymentType === 'TRANSFER') {
+    addLedgerDelta(deltas.cashIdDeltas, input.cashAccountId, -input.amount);
+    addLedgerDelta(deltas.cashIdDeltas, input.toCashAccountId, input.amount);
   }
 
-  return { ...input, id: data.id };
+  const needSaleFetch = input.paymentType === 'PAYMENT_IN' && Boolean(input.saleId);
+
+  // Batch 1: insert payment AND fetch touched party/cash/sale rows in parallel
+  const [insRes, deltaRows, saleRes] = await Promise.all([
+    sb
+      .from('payments')
+      .insert({
+        payment_type: input.paymentType,
+        payment_date: input.paymentDate,
+        party_id: input.partyId ?? null,
+        party_name: input.partyName,
+        cash_account_id: input.cashAccountId ?? null,
+        to_cash_account_id: input.toCashAccountId ?? null,
+        sale_id: input.saleId ?? null,
+        purchase_id: input.purchaseId ?? null,
+        amount: input.amount,
+        mode: input.mode,
+        notes: input.notes,
+      })
+      .select()
+      .single(),
+    fetchLedgerDeltaRows(sb, deltas),
+    needSaleFetch && input.saleId
+      ? sb.from('sales').select('amount_received, net_total').eq('id', input.saleId).single()
+      : Promise.resolve({ data: null, error: null }),
+  ]);
+  if (insRes.error) throw insRes.error;
+  if (saleRes.error) throw saleRes.error;
+
+  // Batch 2: apply all balance updates in parallel
+  await Promise.all([
+    commitLedgerDeltaUpdates(sb, deltaRows, deltas),
+    saleRes.data && input.saleId
+      ? (() => {
+          const newRec = round2(Number(saleRes.data.amount_received) + input.amount);
+          return sb
+            .from('sales')
+            .update({
+              amount_received: newRec,
+              balance_due: round2(Math.max(0, Number(saleRes.data.net_total) - newRec)),
+            })
+            .eq('id', input.saleId)
+            .then((res) => {
+              if (res.error) throw res.error;
+            });
+        })()
+      : Promise.resolve(),
+  ]);
+
+  return { ...input, id: insRes.data.id };
 }
 
 export async function queueTags(
   entries: Array<Omit<TagQueueEntry, 'id' | 'status' | 'createdAt'>>
-): Promise<void> {
-  if (entries.length === 0) return;
+): Promise<TagQueueEntry[]> {
+  if (entries.length === 0) return [];
   const now = new Date().toISOString();
   const sb = getSupabaseClient();
   if (!sb) {
     const snap = readLocalSnapshot();
+    const touched: TagQueueEntry[] = [];
     for (const e of entries) {
       const existingPending = snap.tagQueue.find(
         (t) => t.status === 'PENDING' && t.barcode === e.barcode
       );
       if (existingPending) {
         existingPending.qtyToPrint += e.qtyToPrint;
+        touched.push({ ...existingPending });
       } else {
-        snap.tagQueue.unshift({
+        const created: TagQueueEntry = {
           ...e,
           id: makeUuid(),
           status: 'PENDING',
           createdAt: now,
-        });
+        };
+        snap.tagQueue.unshift(created);
+        touched.push(created);
       }
     }
     writeLocalSnapshot(snap);
-    return;
+    return touched;
   }
 
   const payload = entries.map((e) => ({
@@ -1507,8 +1573,21 @@ export async function queueTags(
     source: e.source,
     status: 'PENDING',
   }));
-  const { error } = await sb.from('tag_print_queue').insert(payload);
+  const { data, error } = await sb.from('tag_print_queue').insert(payload).select();
   if (error) throw error;
+  return (data ?? []).map((t) => ({
+    id: t.id,
+    itemId: t.item_id ?? undefined,
+    barcode: t.barcode,
+    itemName: t.item_name,
+    sizeRange: t.size_range ?? '',
+    retailPrice: Number(t.retail_price),
+    mrp: Number(t.mrp),
+    qtyToPrint: Number(t.qty_to_print),
+    source: t.source,
+    status: t.status,
+    createdAt: t.created_at,
+  }));
 }
 
 export async function updateTagQueueQty(id: string, qtyToPrint: number): Promise<void> {
