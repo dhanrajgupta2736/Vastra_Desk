@@ -2,6 +2,8 @@
 -- Run this in Supabase SQL Editor AFTER 001_init.sql and 002_realtime_mobile_sync.sql.
 -- Locks all tables & RPC functions so ONLY authenticated shop users can read or write data.
 
+GRANT USAGE ON SCHEMA public TO authenticated;
+
 DO $$
 DECLARE
   tbl TEXT;
@@ -20,6 +22,8 @@ DECLARE
   ];
 BEGIN
   FOREACH tbl IN ARRAY all_tables LOOP
+    EXECUTE format('REVOKE ALL ON TABLE public.%I FROM PUBLIC, anon', tbl);
+    EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.%I TO authenticated', tbl);
     EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY', tbl);
     EXECUTE format('DROP POLICY IF EXISTS kst_authenticated_all ON public.%I', tbl);
     EXECUTE format(
@@ -28,6 +32,8 @@ BEGIN
     );
   END LOOP;
 END $$;
+
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO authenticated;
 
 -- Lock down transactional RPC functions from anonymous callers
 REVOKE ALL ON FUNCTION public.create_sale_tx(JSONB) FROM PUBLIC, anon;

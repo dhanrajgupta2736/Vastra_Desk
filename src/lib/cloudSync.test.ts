@@ -123,6 +123,8 @@ describe('24/7 Cloud Sync & Desktop-to-Mobile Pairing', () => {
     ]) {
       expect(MIGRATION_003_AUTH_RLS_SQL).toContain(`'${tbl}'`);
     }
+    expect(MIGRATION_003_AUTH_RLS_SQL).toContain('GRANT USAGE ON SCHEMA public TO authenticated');
+    expect(MIGRATION_003_AUTH_RLS_SQL).toContain('GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.%I TO authenticated');
     expect(MIGRATION_003_AUTH_RLS_SQL).toContain('ENABLE ROW LEVEL SECURITY');
     expect(MIGRATION_003_AUTH_RLS_SQL).toContain('TO authenticated');
     expect(MIGRATION_003_AUTH_RLS_SQL).toContain('create_sale_tx(JSONB) TO authenticated');
