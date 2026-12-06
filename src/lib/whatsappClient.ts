@@ -217,12 +217,17 @@ async function sendViaMetaCloudApi(
   return { ok: true };
 }
 
+export interface SendWhatsAppOptions {
+  allowWaMeFallback?: boolean;
+}
+
 export async function sendWhatsAppSmart(
   mobile: string,
   text: string,
   settings?: ShopSettings,
   sale?: Sale,
-  context?: ReceiptRenderContext
+  context?: ReceiptRenderContext,
+  options?: SendWhatsAppOptions
 ): Promise<{
   method: 'CLOUD_API' | 'DIRECT' | 'WA_ME' | 'SKIPPED';
   ok: boolean;
@@ -281,6 +286,10 @@ export async function sendWhatsAppSmart(
     } catch {
       // fallback cleanly to wa.me below
     }
+  }
+
+  if (options?.allowWaMeFallback === false) {
+    return { method: 'SKIPPED', ok: true };
   }
 
   // 3. Zero-ban manual wa.me fallback

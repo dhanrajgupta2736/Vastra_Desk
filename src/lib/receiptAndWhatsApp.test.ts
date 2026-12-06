@@ -223,6 +223,15 @@ test('sendWhatsAppSmart returns SKIPPED notOnWhatsApp when local bridge says num
 
     const waRes = await sendWhatsAppSmart('9811111111', 'Bill #2', settings);
     assert.deepEqual(waRes, { method: 'DIRECT', ok: true });
+
+    // 3. When local bridge is disconnected and allowWaMeFallback=false, skip cleanly without opening wa.me
+    globalThis.fetch = (async () => {
+      throw new Error('Bridge offline');
+    }) as typeof fetch;
+    const autoSaveRes = await sendWhatsAppSmart('9811111111', 'Bill #3', settings, undefined, undefined, {
+      allowWaMeFallback: false,
+    });
+    assert.deepEqual(autoSaveRes, { method: 'SKIPPED', ok: true });
   } finally {
     globalThis.fetch = originalFetch;
   }

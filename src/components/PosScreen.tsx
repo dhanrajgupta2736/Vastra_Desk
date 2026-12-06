@@ -550,12 +550,9 @@ export const PosScreen: React.FC<PosScreenProps> = ({
 
       const settingsSnapshot = data.settings;
       const mobileDigits = saved.customerMobile.replace(/\D/g, '');
+      const shouldAutoSendWa = settingsSnapshot.whatsappAutoSend && mobileDigits.length >= 10;
       const baseLabel = isEditing ? `Updated #${saved.invoiceNo}` : `Saved #${saved.invoiceNo}`;
-      showBanner(
-        mobileDigits.length >= 10
-          ? `${baseLabel}${andPrint ? ' · Printing' : ''} · Sending WA...`
-          : `${baseLabel}${andPrint ? ' · Printing...' : ''}`
-      );
+      showBanner(`${baseLabel}${andPrint ? ' · Printing...' : ''}`);
 
       // Clear POS bill immediately after DB commit so the cashier never waits on printer spooling or WhatsApp delivery
       setReceivedTouched((prev) => ({ ...prev, [activeTab.tabId]: false }));
@@ -572,7 +569,7 @@ export const PosScreen: React.FC<PosScreenProps> = ({
       }
       setTimeout(() => scanRef.current?.focus(), 60);
 
-      if (andPrint || mobileDigits.length >= 10) {
+      if (andPrint || shouldAutoSendWa) {
         void (async () => {
           const notes: string[] = [baseLabel];
           if (andPrint) {
@@ -588,18 +585,21 @@ export const PosScreen: React.FC<PosScreenProps> = ({
             }
           }
 
-          if (mobileDigits.length >= 10) {
+          if (shouldAutoSendWa) {
             const waMsg = formatBillWhatsAppMessage(saved, settingsSnapshot);
             const waRes = await sendWhatsAppSmart(
               saved.customerMobile,
               waMsg,
               settingsSnapshot,
               saved,
-              receiptCtx
+              receiptCtx,
+              { allowWaMeFallback: false }
             );
             if (waRes.notOnWhatsApp) {
               setWaFailedAlert(null);
               notes.push('Number not on WA');
+            } else if (waRes.method === 'SKIPPED') {
+              setWaFailedAlert(null);
             } else if (waRes.ok) {
               setWaFailedAlert(null);
               notes.push(
@@ -1293,14 +1293,34 @@ export const PosScreen: React.FC<PosScreenProps> = ({
               </div>
             </div>
 
-            {/* Mandatory WhatsApp Auto-Send Indicator */}
+            {/* WhatsApp Auto-Send Indicator */}
             {activeTab.customerMobile.replace(/\D/g, '').length >= 10 ? (
-              <div className="flex items-center justify-between px-2.5 py-2 rounded border border-emerald-200 bg-emerald-50 text-xs">
-                <span className="flex items-center gap-1.5 font-semibold text-emerald-900">
-                  <MessageCircle className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                  WhatsApp Auto-Send (if on WA)
+              <div
+                className={`flex items-center justify-between px-2.5 py-2 rounded border text-xs ${
+                  data.settings.whatsappAutoSend
+                    ? 'border-emerald-200 bg-emerald-50'
+                    : 'border-slate-200 bg-slate-50'
+                }`}
+              >
+                <span
+                  className={`flex items-center gap-1.5 font-semibold ${
+                    data.settings.whatsappAutoSend ? 'text-emerald-900' : 'text-slate-600'
+                  }`}
+                >
+                  <MessageCircle
+                    className={`w-3.5 h-3.5 shrink-0 ${
+                      data.settings.whatsappAutoSend ? 'text-emerald-600' : 'text-slate-400'
+                    }`}
+                  />
+                  {data.settings.whatsappAutoSend
+                    ? 'WhatsApp Auto-Send (if connected)'
+                    : 'WhatsApp Auto-Send Off'}
                 </span>
-                <span className="font-mono font-bold text-[11px] text-emerald-800">
+                <span
+                  className={`font-mono font-bold text-[11px] ${
+                    data.settings.whatsappAutoSend ? 'text-emerald-800' : 'text-slate-600'
+                  }`}
+                >
                   {activeTab.customerMobile.replace(/\D/g, '').slice(-10)}
                 </span>
               </div>

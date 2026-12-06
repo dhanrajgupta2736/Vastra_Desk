@@ -242,23 +242,25 @@ export const ExchangeModal: React.FC<ExchangeModalProps> = ({
         itemMrpByBarcode,
       };
       const settingsSnapshot = data.settings;
-      const hasMobile = saved.customerMobile.replace(/\D/g, '').length >= 10;
+      const shouldAutoSendWa =
+        settingsSnapshot.whatsappAutoSend && saved.customerMobile.replace(/\D/g, '').length >= 10;
 
       if (andPrint) {
         void printReceipt(saved, settingsSnapshot, true, receiptCtx);
       }
-      if (hasMobile) {
+      if (shouldAutoSendWa) {
         const waMsg = formatBillWhatsAppMessage(saved, settingsSnapshot);
         void sendWhatsAppSmart(
           saved.customerMobile,
           waMsg,
           settingsSnapshot,
           saved,
-          receiptCtx
+          receiptCtx,
+          { allowWaMeFallback: false }
         );
       }
 
-      onComplete?.(saved, andPrint, hasMobile ? 'WA Queued' : undefined);
+      onComplete?.(saved, andPrint, undefined);
       onClose();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to save exchange bill');
