@@ -1,0 +1,125 @@
+<svg width="1200" height="320" viewBox="0 0 1200 320" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="VastraDesk POS — Wholesale & Retail Apparel Billing, Inventory, Party Khata, and Thermal Tag Studio">
+  <defs>
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="1200" y2="320" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0b1120"/>
+      <stop offset="55%" stop-color="#141c2f"/>
+      <stop offset="100%" stop-color="#0f2338"/>
+    </linearGradient>
+    <radialGradient id="skyGlow" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(940 70) rotate(130) scale(360 220)">
+      <stop offset="0%" stop-color="#0ea5e9" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#0ea5e9" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="emeraldGlow" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(760 270) rotate(20) scale(300 180)">
+      <stop offset="0%" stop-color="#10b981" stop-opacity="0.20"/>
+      <stop offset="100%" stop-color="#10b981" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#334155" stroke-opacity="0.28" stroke-width="1"/>
+    </pattern>
+  </defs>
+
+  <!-- Base rounded frame -->
+  <rect width="1200" height="320" rx="20" fill="url(#bgGrad)"/>
+  <rect width="1200" height="320" rx="20" fill="url(#grid)"/>
+  <rect width="1200" height="320" rx="20" fill="url(#skyGlow)"/>
+  <rect width="1200" height="320" rx="20" fill="url(#emeraldGlow)"/>
+  <rect x="1" y="1" width="1198" height="318" rx="19" stroke="#334155" stroke-opacity="0.7" stroke-width="1.5"/>
+
+  <!-- Left brand badge + Title -->
+  <g transform="translate(56, 52)">
+    <rect x="0" y="0" width="52" height="52" rx="12" fill="#e11d48"/>
+    <text x="26" y="34" text-anchor="middle" fill="#ffffff" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="22" font-weight="800" letter-spacing="0.5">VD</text>
+
+    <rect x="68" y="11" width="212" height="30" rx="15" fill="#0ea5e9" fill-opacity="0.16" stroke="#38bdf8" stroke-opacity="0.45"/>
+    <circle cx="86" cy="26" r="4.5" fill="#10b981"/>
+    <text x="100" y="31" fill="#bae6fd" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="13" font-weight="600" letter-spacing="0.3">24/7 Cloud-Synced Apparel ERP</text>
+  </g>
+
+  <text x="56" y="164" fill="#f8fafc" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="48" font-weight="800" letter-spacing="-1">VastraDesk POS</text>
+  <text x="56" y="198" fill="#cbd5e1" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="17" font-weight="500">Keyboard-First Garment Counter · 203 DPI Barcode Tag Studio · Party Khata · Mobile PWA</text>
+
+  <!-- Feature pills bottom-left -->
+  <g transform="translate(56, 234)" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="12.5" font-weight="600">
+    <rect x="0" y="0" width="132" height="34" rx="8" fill="#1e293b" stroke="#334155"/>
+    <text x="66" y="21.5" text-anchor="middle" fill="#e2e8f0">⚡ Alt+Z Counter POS</text>
+
+    <rect x="144" y="0" width="152" height="34" rx="8" fill="#1e293b" stroke="#334155"/>
+    <text x="220" y="21.5" text-anchor="middle" fill="#e2e8f0">🏷️ 2-Up TSPL-EZ Tags</text>
+
+    <rect x="308" y="0" width="144" height="34" rx="8" fill="#1e293b" stroke="#334155"/>
+    <text x="380" y="21.5" text-anchor="middle" fill="#e2e8f0">💬 Smart WhatsApp</text>
+
+    <rect x="464" y="0" width="146" height="34" rx="8" fill="#1e293b" stroke="#334155"/>
+    <text x="537" y="21.5" text-anchor="middle" fill="#e2e8f0">📱 Offline + Realtime</text>
+  </g>
+
+  <!-- Right visual collage: Sticker Hangtag Card + Live Sync Chip + Mini Receipt Card -->
+  <g transform="translate(765, 34)">
+    <!-- Background mini receipt card -->
+    <g transform="translate(152, 22) rotate(4)">
+      <rect x="0" y="0" width="214" height="222" rx="12" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.5"/>
+      <rect x="78" y="14" width="58" height="20" rx="5" fill="#0f172a"/>
+      <text x="107" y="28" text-anchor="middle" fill="#ffffff" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="10" font-weight="800">VASTRADESK</text>
+      <text x="107" y="50" text-anchor="middle" fill="#475569" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="9.5" font-weight="700">TAX INVOICE · #9971</text>
+      <line x1="18" y1="62" x2="196" y2="62" stroke="#cbd5e1" stroke-dasharray="3 3"/>
+      <text x="18" y="82" fill="#0f172a" font-family="ui-monospace, 'SFMono-Regular', Consolas, monospace" font-size="10" font-weight="600">VICHITRA KALI</text>
+      <text x="196" y="82" text-anchor="end" fill="#0f172a" font-family="ui-monospace, 'SFMono-Regular', Consolas, monospace" font-size="10" font-weight="700">₹2,699</text>
+      <text x="18" y="102" fill="#0f172a" font-family="ui-monospace, 'SFMono-Regular', Consolas, monospace" font-size="10" font-weight="600">ALPHINE NIGHTY</text>
+      <text x="196" y="102" text-anchor="end" fill="#0f172a" font-family="ui-monospace, 'SFMono-Regular', Consolas, monospace" font-size="10" font-weight="700">₹700</text>
+      <line x1="18" y1="120" x2="196" y2="120" stroke="#cbd5e1" stroke-dasharray="3 3"/>
+      <text x="18" y="142" fill="#0f172a" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="12" font-weight="800">TOTAL</text>
+      <text x="196" y="142" text-anchor="end" fill="#059669" font-family="ui-monospace, 'SFMono-Regular', Consolas, monospace" font-size="13" font-weight="800">₹3,399</text>
+      <rect x="18" y="158" width="178" height="24" rx="5" fill="#ecfdf5" stroke="#a7f3d0"/>
+      <text x="107" y="174" text-anchor="middle" fill="#065f46" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="9.5" font-weight="700">PAID · PHONEPE / UPI</text>
+      <text x="107" y="204" text-anchor="middle" fill="#64748b" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="8.5">Instant Thermal Print &amp; WA Share</text>
+    </g>
+
+    <!-- Foreground 2-up Garment Barcode Hangtag Card -->
+    <g transform="translate(0, 56) rotate(-3)">
+      <rect x="0" y="0" width="210" height="148" rx="12" fill="#ffffff" stroke="#94a3b8" stroke-width="1.5"/>
+      <circle cx="18" cy="18" r="5" fill="#e2e8f0" stroke="#94a3b8"/>
+      <text x="105" y="24" text-anchor="middle" fill="#0f172a" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="10.5" font-weight="800" letter-spacing="0.4">VASTRADESK APPAREL</text>
+      <text x="105" y="42" text-anchor="middle" fill="#334155" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="9.5" font-weight="700">ALPHINE NIGHTY (M-XXL)</text>
+      <text x="105" y="61" text-anchor="middle" fill="#0f172a" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="13" font-weight="800">MRP :- ₹700</text>
+      <!-- Stylized Code-128 Barcode -->
+      <g transform="translate(36, 70)" fill="#0f172a">
+        <rect x="0" y="0" width="3" height="32"/>
+        <rect x="5" y="0" width="1.5" height="32"/>
+        <rect x="9" y="0" width="4" height="32"/>
+        <rect x="16" y="0" width="2" height="32"/>
+        <rect x="20" y="0" width="1.5" height="32"/>
+        <rect x="24" y="0" width="3.5" height="32"/>
+        <rect x="30" y="0" width="2" height="32"/>
+        <rect x="35" y="0" width="4.5" height="32"/>
+        <rect x="42" y="0" width="1.5" height="32"/>
+        <rect x="46" y="0" width="3" height="32"/>
+        <rect x="52" y="0" width="2" height="32"/>
+        <rect x="57" y="0" width="4" height="32"/>
+        <rect x="64" y="0" width="1.5" height="32"/>
+        <rect x="68" y="0" width="3" height="32"/>
+        <rect x="74" y="0" width="4" height="32"/>
+        <rect x="81" y="0" width="1.5" height="32"/>
+        <rect x="85" y="0" width="3" height="32"/>
+        <rect x="91" y="0" width="2" height="32"/>
+        <rect x="96" y="0" width="4" height="32"/>
+        <rect x="103" y="0" width="1.5" height="32"/>
+        <rect x="107" y="0" width="3.5" height="32"/>
+        <rect x="113" y="0" width="2" height="32"/>
+        <rect x="118" y="0" width="4" height="32"/>
+        <rect x="125" y="0" width="1.5" height="32"/>
+        <rect x="129" y="0" width="3" height="32"/>
+        <rect x="135" y="0" width="3" height="32"/>
+      </g>
+      <text x="105" y="113" text-anchor="middle" fill="#0f172a" font-family="ui-monospace, 'SFMono-Regular', Consolas, monospace" font-size="9" font-weight="700" letter-spacing="1.5">ALP260</text>
+      <text x="105" y="128" text-anchor="middle" fill="#475569" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="7.5" font-weight="700" text-decoration="underline"># ONLY EXCHANGE WITHIN 48 HOURS</text>
+      <text x="105" y="139" text-anchor="middle" fill="#475569" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="7.5" font-weight="700"># NO BILL NO EXCHANGE</text>
+    </g>
+
+    <!-- Floating Sync Pill -->
+    <g transform="translate(80, 212)">
+      <rect x="0" y="0" width="186" height="32" rx="16" fill="#0f172a" stroke="#10b981" stroke-width="1.5"/>
+      <circle cx="20" cy="16" r="4.5" fill="#10b981"/>
+      <text x="33" y="20.5" fill="#ecfdf5" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="11.5" font-weight="700">24/7 Realtime + Offline</text>
+    </g>
+  </g>
+</svg>
