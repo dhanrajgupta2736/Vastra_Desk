@@ -1,0 +1,42 @@
+{
+  "name": "vastradesk-pos",
+  "version": "1.0.0",
+  "private": true,
+  "description": "VastraDesk Apparel - Wholesale & Retail Garment POS, Inventory, and TSC TE244 Tag Studio",
+  "main": "electron/main.cjs",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -b && vite build",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "print-bridge": "node server/printBridge.mjs",
+    "shop:desktop": "concurrently -k \"vite --port 5173\" \"node server/printBridge.mjs\"",
+    "electron:dev": "concurrently -k \"vite --port 5173\" \"wait-on http://localhost:5173 && cross-env NODE_ENV=development electron .\"",
+    "electron:start": "vite build && electron ."
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "^2.49.1",
+    "@whiskeysockets/baileys": "^7.0.0",
+    "jsbarcode": "^3.11.6",
+    "lucide-react": "^0.475.0",
+    "pino": "^10.4.0",
+    "qrcode": "^1.5.4",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "xlsx": "^0.18.5"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.0.9",
+    "@types/qrcode": "^1.5.6",
+    "@types/react": "^19.0.10",
+    "@types/react-dom": "^19.0.4",
+    "@vitejs/plugin-react": "^4.3.4",
+    "concurrently": "^9.1.2",
+    "cross-env": "^7.0.3",
+    "typescript": "^5.7.3",
+    "vite": "^6.2.0",
+    "vite-plugin-pwa": "^2.0.0",
+    "vitest": "^3.0.7",
+    "wait-on": "^8.0.2"
+  }
+}

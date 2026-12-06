@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <rect width="128" height="128" rx="28" fill="#141c2f"/>
+  <rect x="16" y="18" width="96" height="92" rx="16" fill="#1e293b" stroke="#e11d48" stroke-width="4"/>
+  <text x="64" y="66" text-anchor="middle" font-family="system-ui,sans-serif" font-weight="900" font-size="36" fill="#ffffff">VD</text>
+  <text x="64" y="92" text-anchor="middle" font-family="system-ui,sans-serif" font-weight="700" font-size="13" letter-spacing="1.5" fill="#93c5fd">VASTRADESK</text>
+</svg>
