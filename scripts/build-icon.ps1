@@ -6,7 +6,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $ProjectRoot = Split-Path -Parent $PSScriptRoot
 if (-not $SourcePng) { $SourcePng = Join-Path $ProjectRoot 'public\pwa-512x512.png' }
-if (-not $OutIco)    { $OutIco    = Join-Path $ProjectRoot 'public\vastradesk-pos.ico' }
+if (-not $OutIco)    { $OutIco    = Join-Path $ProjectRoot 'public\vastradesk.ico' }
 
 if (-not (Test-Path $SourcePng)) {
   throw "Source PNG not found: $SourcePng"

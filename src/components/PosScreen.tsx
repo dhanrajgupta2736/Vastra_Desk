@@ -17,16 +17,13 @@ import type {
   PaymentSplitEntry,
   PosBillTab,
   PosCartLine,
-  PricingMode,
   Sale,
 } from '../types';
 import {
-  applyPricingModeToLines,
   computeBillSummary,
   computeLineTotals,
   resolvePriceForMode,
   round2,
-  shouldTriggerWholesaleForParty,
 } from '../lib/calculations';
 import { formatInr, toLocalDateTimeInputValue } from '../lib/format';
 import { type ReceiptRenderContext } from '../lib/printLayouts';
@@ -182,10 +179,7 @@ export const PosScreen: React.FC<PosScreenProps> = ({
     | null
     | 'QTY'
     | 'ITEM_DISC'
-    | 'UNIT'
-    | 'CHARGES'
     | 'BILL_DISC'
-    | 'REMARKS'
     | 'SPLIT'
     | 'QUICK_PARTY'
   >(null);
@@ -338,20 +332,15 @@ export const PosScreen: React.FC<PosScreenProps> = ({
   }
 
   function selectParty(party: Party) {
-    const mode = shouldTriggerWholesaleForParty(party);
     updateActiveTab((prev) => ({
       ...prev,
       partyId: party.id,
       customerQuery: party.mobile ? `${party.name} (${party.mobile})` : party.name,
       customerName: party.name,
       customerMobile: party.mobile,
-      pricingMode: mode,
-      lines: applyPricingModeToLines(prev.lines, mode),
+      pricingMode: 'RETAIL',
     }));
     setShowCustomerDropdown(false);
-    if (mode === 'WHOLESALE') {
-      showBanner(`Wholesale rate active for ${party.name}`);
-    }
     scanRef.current?.focus();
   }
 
@@ -384,7 +373,6 @@ export const PosScreen: React.FC<PosScreenProps> = ({
             ? cleanDigits
             : '',
       pricingMode: 'RETAIL',
-      lines: applyPricingModeToLines(prev.lines, 'RETAIL'),
     }));
     setShowCustomerDropdown(true);
   }
@@ -431,16 +419,6 @@ export const PosScreen: React.FC<PosScreenProps> = ({
     } else {
       setShowCustomerDropdown(true);
     }
-  }
-
-  function togglePricingMode() {
-    const nextMode: PricingMode = activeTab.pricingMode === 'RETAIL' ? 'WHOLESALE' : 'RETAIL';
-    updateActiveTab((prev) => ({
-      ...prev,
-      pricingMode: nextMode,
-      lines: applyPricingModeToLines(prev.lines, nextMode),
-    }));
-    showBanner(`Switched to ${nextMode} pricing`);
   }
 
   function openNewBillTab() {
@@ -518,13 +496,13 @@ export const PosScreen: React.FC<PosScreenProps> = ({
         billDiscountValue: activeTab.billDiscountValue,
         billDiscountType: activeTab.billDiscountType,
         billDiscountAmount: summary.billDiscountAmount,
-        additionalCharges: summary.additionalCharges,
+        additionalCharges: 0,
         netTotal: summary.netTotal,
         amountReceived: effectiveReceived,
         balanceDue: summary.balanceDue,
         paymentMode: activeTab.paymentMode,
         paymentSplit: activeTab.paymentMode === 'SPLIT' ? activeTab.paymentSplit : [],
-        remarks: activeTab.remarks,
+        remarks: '',
         items: summary.computedLines,
         ...(activeTab.isExchange
           ? {
@@ -626,7 +604,7 @@ export const PosScreen: React.FC<PosScreenProps> = ({
 
   function openActionModal(mode: NonNullable<typeof modalMode>) {
     const sel = getSelectedLine();
-    if (['QTY', 'ITEM_DISC', 'UNIT'].includes(mode) && !sel) {
+    if (['QTY', 'ITEM_DISC'].includes(mode) && !sel) {
       showBanner('Select an item row first');
       return;
     }
@@ -634,13 +612,10 @@ export const PosScreen: React.FC<PosScreenProps> = ({
     else if (mode === 'ITEM_DISC' && sel) {
       setModalVal(String(sel.discountValue));
       setModalDiscType(sel.discountType);
-    } else if (mode === 'UNIT' && sel) setModalVal(sel.unit);
-    else if (mode === 'CHARGES') setModalVal(String(activeTab.additionalCharges || ''));
-    else if (mode === 'BILL_DISC') {
+    } else if (mode === 'BILL_DISC') {
       setModalVal(String(activeTab.billDiscountValue || ''));
       setModalDiscType(activeTab.billDiscountType);
-    } else if (mode === 'REMARKS') setModalVal(activeTab.remarks);
-    else if (mode === 'SPLIT') {
+    } else if (mode === 'SPLIT') {
       setSplitEntries(
         activeTab.paymentSplit.length > 0
           ? activeTab.paymentSplit
@@ -678,25 +653,12 @@ export const PosScreen: React.FC<PosScreenProps> = ({
             : l
         ),
       }));
-    } else if (modalMode === 'UNIT' && sel) {
-      const u = modalVal.trim().toUpperCase() || 'PCS';
-      updateActiveTab((prev) => ({
-        ...prev,
-        lines: prev.lines.map((l) => (l.uid === sel.uid ? { ...l, unit: u } : l)),
-      }));
-    } else if (modalMode === 'CHARGES') {
-      updateActiveTab((prev) => ({
-        ...prev,
-        additionalCharges: Math.max(0, Number(modalVal) || 0),
-      }));
     } else if (modalMode === 'BILL_DISC') {
       updateActiveTab((prev) => ({
         ...prev,
         billDiscountValue: Math.max(0, Number(modalVal) || 0),
         billDiscountType: modalDiscType,
       }));
-    } else if (modalMode === 'REMARKS') {
-      updateActiveTab((prev) => ({ ...prev, remarks: modalVal.trim() }));
     } else if (modalMode === 'SPLIT') {
       const cleaned = splitEntries.filter((s) => s.amount > 0);
       const received = cleaned
@@ -763,15 +725,6 @@ export const PosScreen: React.FC<PosScreenProps> = ({
       } else if (e.key === 'F4') {
         e.preventDefault();
         removeSelectedLine();
-      } else if (e.key === 'F6') {
-        e.preventDefault();
-        openActionModal('UNIT');
-      } else if (e.key === 'F7') {
-        e.preventDefault();
-        togglePricingMode();
-      } else if (e.key === 'F8') {
-        e.preventDefault();
-        openActionModal('CHARGES');
       } else if (e.key === 'F9') {
         e.preventDefault();
         openActionModal('BILL_DISC');
@@ -779,9 +732,6 @@ export const PosScreen: React.FC<PosScreenProps> = ({
         e.preventDefault();
         customerRef.current?.focus();
         customerRef.current?.select();
-      } else if (e.key === 'F12') {
-        e.preventDefault();
-        openActionModal('REMARKS');
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -813,10 +763,7 @@ export const PosScreen: React.FC<PosScreenProps> = ({
               }`}
             >
               <span className="font-mono">{tab.label}</span>
-              {tab.pricingMode === 'WHOLESALE' && (
-                <span className="text-[10px] font-bold text-amber-800">WS</span>
-              )}
-              <span className="hidden sm:inline text-[10px] text-slate-400">Ctrl+W</span>
+              <span className="hidden lg:inline text-[10px] text-slate-400">Ctrl+W</span>
               <button
                 type="button"
                 aria-label={`Close bill ${tab.label}`}
@@ -836,7 +783,7 @@ export const PosScreen: React.FC<PosScreenProps> = ({
           onClick={openNewBillTab}
           className="px-2.5 sm:px-3 py-1 rounded border border-[#dde3ec] bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 flex items-center gap-1 cursor-pointer shrink-0 whitespace-nowrap"
         >
-          <Plus className="w-3.5 h-3.5" /> New Bill <span className="hidden sm:inline">[Ctrl+T]</span>
+          <Plus className="w-3.5 h-3.5" /> New Bill <span className="hidden lg:inline">[Ctrl+T]</span>
         </button>
         <button
           type="button"
@@ -924,9 +871,9 @@ export const PosScreen: React.FC<PosScreenProps> = ({
       )}
 
       {/* Main Split Workspace */}
-      <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
+      <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-y-auto lg:overflow-hidden">
         {/* Left: Scan Bar & Spreadsheet Grid */}
-        <div className="flex-1 flex flex-col min-w-0 min-h-0 bg-white border-r border-[#dde3ec]">
+        <div className="flex-1 flex flex-col min-w-0 min-h-[210px] sm:min-h-[260px] lg:min-h-0 bg-white border-b lg:border-b-0 lg:border-r border-[#dde3ec]">
           <div className="p-2 border-b border-[#dde3ec] relative">
             <form onSubmit={handleScanSubmit} className="relative">
               <input
@@ -950,7 +897,7 @@ export const PosScreen: React.FC<PosScreenProps> = ({
                   setDropdownIdx(0);
                   setShowDropdown(true);
                 }}
-                placeholder="Scan or search by item code (e.g. ALP260), size, or item name"
+                placeholder="Scan barcode or search item, size, or name"
                 className="w-full pl-3 pr-9 py-2 rounded border-2 border-[#2b7de9] focus:outline-none text-sm text-slate-900 placeholder:text-slate-400"
               />
               <button
@@ -1004,13 +951,12 @@ export const PosScreen: React.FC<PosScreenProps> = ({
                         <div className="text-xs font-bold text-slate-900">
                           {formatInr(activeRate.unitPrice)}
                         </div>
-                        <div className="text-[10px] text-slate-500">
-                          {activeTab.pricingMode === 'WHOLESALE'
-                            ? 'Wholesale'
-                            : activeRate.discountValue > 0
-                              ? `Disc ${activeRate.discountValue}${activeRate.discountType === 'PERCENT' ? '%' : '₹'}`
-                              : 'Retail'}
-                        </div>
+                        {activeRate.discountValue > 0 && (
+                          <div className="text-[10px] text-emerald-700 font-medium">
+                            Disc {activeRate.discountValue}
+                            {activeRate.discountType === 'PERCENT' ? '%' : '₹'}
+                          </div>
+                        )}
                       </div>
                     </button>
                   );
@@ -1023,20 +969,16 @@ export const PosScreen: React.FC<PosScreenProps> = ({
           <div className="flex-1 overflow-auto">
             <table className="w-full text-xs text-left border-collapse tabular-nums">
               <thead className="bg-[#f1f4f9] text-slate-600 sticky top-0 border-b border-[#dde3ec] z-10">
-                <tr className="text-[11px] font-bold uppercase tracking-wide">
-                  <th className="py-2.5 px-2.5 w-9 border-r border-[#e4e9f0]">#</th>
-                  <th className="py-2.5 px-2.5 border-r border-[#e4e9f0]">ITEM CODE</th>
-                  <th className="py-2.5 px-2.5 border-r border-[#e4e9f0]">ITEM NAME</th>
-                  <th className="py-2.5 px-2.5 border-r border-[#e4e9f0]">SIZE</th>
-                  <th className="py-2.5 px-2.5 w-20 text-center border-r border-[#e4e9f0]">QTY</th>
-                  <th className="py-2.5 px-2.5 border-r border-[#e4e9f0]">UNIT</th>
-                  <th className="py-2.5 px-2.5 w-28 text-right border-r border-[#e4e9f0]">
-                    PRICE/UNIT (₹)
-                  </th>
-                  <th className="py-2.5 px-2.5 w-28 text-right border-r border-[#e4e9f0]">
-                    DISCOUNT (₹)
-                  </th>
-                  <th className="py-2.5 px-2.5 w-28 text-right">TOTAL (₹)</th>
+                <tr className="text-[11px] font-bold uppercase tracking-wide whitespace-nowrap">
+                  <th className="py-2 px-2 w-8 border-r border-[#e4e9f0]">#</th>
+                  <th className="py-2 px-2.5 border-r border-[#e4e9f0]">CODE</th>
+                  <th className="py-2 px-2.5 border-r border-[#e4e9f0]">ITEM NAME</th>
+                  <th className="py-2 px-2.5 border-r border-[#e4e9f0]">SIZE</th>
+                  <th className="py-2 px-2 w-20 text-center border-r border-[#e4e9f0]">QTY</th>
+                  <th className="py-2 px-2 border-r border-[#e4e9f0]">UNIT</th>
+                  <th className="py-2 px-2 w-24 text-right border-r border-[#e4e9f0]">RATE (₹)</th>
+                  <th className="py-2 px-2 w-24 text-right border-r border-[#e4e9f0]">DISC (₹)</th>
+                  <th className="py-2 px-2.5 w-24 text-right">TOTAL (₹)</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#eef1f6]">
@@ -1138,35 +1080,24 @@ export const PosScreen: React.FC<PosScreenProps> = ({
         </div>
 
         {/* Right Checkout Column */}
-        <div className="w-full lg:w-[345px] bg-white p-3.5 flex flex-col justify-between gap-3 shrink-0 overflow-y-auto">
-          <div className="space-y-3">
-            <div className="flex items-center gap-2">
+        <div className="w-full lg:w-[345px] bg-white p-3 flex flex-col justify-between gap-2.5 lg:shrink-0 lg:overflow-y-auto">
+          <div className="space-y-2.5">
+            <div>
               <input
                 type="datetime-local"
                 value={activeTab.saleDate}
                 onChange={(e) =>
                   updateActiveTab((prev) => ({ ...prev, saleDate: e.target.value }))
                 }
-                className="text-xs px-2.5 py-1.5 rounded border border-[#d6dde8] bg-white font-medium flex-1"
+                className="w-full text-xs px-2.5 py-1.5 rounded border border-[#d6dde8] bg-white font-medium"
               />
-              <button
-                type="button"
-                onClick={togglePricingMode}
-                className={`px-2.5 py-1.5 rounded text-xs font-bold border cursor-pointer ${
-                  activeTab.pricingMode === 'WHOLESALE'
-                    ? 'bg-amber-50 border-amber-400 text-amber-900'
-                    : 'bg-slate-50 border-[#d6dde8] text-slate-700'
-                }`}
-              >
-                {activeTab.pricingMode} [F7]
-              </button>
             </div>
 
             {/* Customer Search by Mobile Number [F11] */}
             <div className="relative">
               <div className="flex items-center justify-between mb-1">
                 <label className="text-[11px] font-semibold text-slate-600">
-                  Party Mobile / Name [F11]
+                  Party Mobile / Name<span className="hidden lg:inline"> [F11]</span>
                 </label>
                 <button
                   type="button"
@@ -1185,7 +1116,7 @@ export const PosScreen: React.FC<PosScreenProps> = ({
                 onBlur={() => setTimeout(() => setShowCustomerDropdown(false), 180)}
                 onChange={(e) => handleCustomerQueryChange(e.target.value)}
                 onKeyDown={handleCustomerKeyDown}
-                placeholder="Search customer by name, phone number [F11]"
+                placeholder="Search customer by name or mobile"
                 className="w-full px-3 py-2 rounded border border-[#d6dde8] text-xs font-medium focus:border-[#2b7de9] focus:outline-none"
               />
 
@@ -1239,7 +1170,7 @@ export const PosScreen: React.FC<PosScreenProps> = ({
               )}
             </div>
 
-            {/* Clean Summary Card (matches Screenshot 1 right panel) */}
+            {/* Clean Summary Card */}
             <div className="rounded-md bg-[#eff6ff] border border-[#dbeafe] p-3 space-y-1.5 tabular-nums">
               <div className="flex items-center justify-between">
                 <div>
@@ -1250,16 +1181,9 @@ export const PosScreen: React.FC<PosScreenProps> = ({
                     Items: {summary.itemCount}, Quantity: {summary.totalQty}
                   </div>
                 </div>
-                {activeTab.pricingMode === 'WHOLESALE' && (
-                  <span className="px-2 py-0.5 rounded bg-amber-200 text-amber-950 text-[10px] font-bold">
-                    WHOLESALE
-                  </span>
-                )}
               </div>
 
-              {(summary.itemDiscountTotal > 0 ||
-                summary.billDiscountAmount > 0 ||
-                summary.additionalCharges > 0) && (
+              {(summary.itemDiscountTotal > 0 || summary.billDiscountAmount > 0) && (
                 <div className="text-[11px] text-slate-600 space-y-0.5 border-t border-blue-200/80 pt-1.5">
                   <div className="flex justify-between">
                     <span>Subtotal</span>
@@ -1275,12 +1199,6 @@ export const PosScreen: React.FC<PosScreenProps> = ({
                     <div className="flex justify-between text-emerald-700">
                       <span>Bill Discount</span>
                       <span>-{formatInr(summary.billDiscountAmount)}</span>
-                    </div>
-                  )}
-                  {summary.additionalCharges > 0 && (
-                    <div className="flex justify-between">
-                      <span>Additional Charges</span>
-                      <span>+{formatInr(summary.additionalCharges)}</span>
                     </div>
                   )}
                 </div>
@@ -1355,14 +1273,8 @@ export const PosScreen: React.FC<PosScreenProps> = ({
               <div className="flex items-center justify-between px-2.5 py-2 rounded border border-[#e4e9f0] bg-slate-50/70 text-[11px] text-slate-500">
                 <span className="flex items-center gap-1.5">
                   <MessageCircle className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                  Add customer mobile [F11] for auto WhatsApp bill
+                  Add customer mobile for auto WhatsApp bill
                 </span>
-              </div>
-            )}
-
-            {activeTab.remarks && (
-              <div className="text-[11px] bg-slate-50 border border-slate-200 rounded px-2.5 py-1.5 text-slate-600">
-                <b>Remark:</b> {activeTab.remarks}
               </div>
             )}
           </div>
@@ -1389,13 +1301,18 @@ export const PosScreen: React.FC<PosScreenProps> = ({
               onClick={() => void handleSaveBill(true)}
               className="w-full py-2.5 rounded bg-[#a7e3cb] hover:bg-[#93dabf] border border-[#7dc9ab] disabled:opacity-50 text-[#0c3b27] font-bold text-xs cursor-pointer transition"
             >
-              {saving
-                ? activeTab.editingSaleId
-                  ? 'Updating...'
-                  : 'Saving...'
-                : activeTab.editingSaleId
-                  ? `Update & Print #${activeTab.editingInvoiceNo} [Ctrl+P]`
-                  : 'Save & Print Bill [Ctrl+P]'}
+              {saving ? (
+                activeTab.editingSaleId ? 'Updating...' : 'Saving...'
+              ) : activeTab.editingSaleId ? (
+                <>
+                  Update & Print #{activeTab.editingInvoiceNo}
+                  <span className="hidden lg:inline"> [Ctrl+P]</span>
+                </>
+              ) : (
+                <>
+                  Save & Print Bill<span className="hidden lg:inline"> [Ctrl+P]</span>
+                </>
+              )}
             </button>
 
             <div className="grid grid-cols-2 gap-2">
@@ -1412,24 +1329,20 @@ export const PosScreen: React.FC<PosScreenProps> = ({
                 onClick={() => openActionModal('SPLIT')}
                 className="py-2 rounded border border-[#d6dde8] bg-white hover:bg-slate-50 text-slate-700 font-semibold text-xs cursor-pointer"
               >
-                Split / Credit [Ctrl+M]
+                Split / Credit<span className="hidden lg:inline"> [Ctrl+M]</span>
               </button>
             </div>
           </div>
         </div>
       </div>
 
-      {/* Bottom 2x4 Counter Shortcut Strip (matches Screenshot 1) */}
+      {/* Bottom 4-Action Counter Bar */}
       <div className="bg-white border-t border-[#dde3ec] px-2.5 py-2 grid grid-cols-2 sm:grid-cols-4 gap-2 shrink-0">
         {[
-          { label: 'Change Quantity [F2]', action: () => openActionModal('QTY') },
-          { label: 'Item Discount [F3]', action: () => openActionModal('ITEM_DISC') },
-          { label: 'Remove Item [F4]', action: removeSelectedLine },
-          { label: 'Change Unit [F6]', action: () => openActionModal('UNIT') },
-          { label: 'Additional Charges [F8]', action: () => openActionModal('CHARGES') },
-          { label: 'Bill Discount [F9]', action: () => openActionModal('BILL_DISC') },
-          { label: 'Retail / Wholesale [F7]', action: togglePricingMode },
-          { label: 'Remarks [F12]', action: () => openActionModal('REMARKS') },
+          { label: 'Change Quantity', keyHint: '[F2]', action: () => openActionModal('QTY') },
+          { label: 'Item Discount', keyHint: '[F3]', action: () => openActionModal('ITEM_DISC') },
+          { label: 'Remove Item', keyHint: '[F4]', action: removeSelectedLine },
+          { label: 'Bill Discount', keyHint: '[F9]', action: () => openActionModal('BILL_DISC') },
         ].map((btn) => (
           <button
             key={btn.label}
@@ -1438,6 +1351,7 @@ export const PosScreen: React.FC<PosScreenProps> = ({
             className="py-2 px-3 rounded bg-[#e3effb] hover:bg-[#d4e7fa] border border-[#c5ddf6] text-[#173d6c] font-semibold text-xs truncate cursor-pointer transition"
           >
             {btn.label}
+            <span className="hidden lg:inline"> {btn.keyHint}</span>
           </button>
         ))}
       </div>
@@ -1453,10 +1367,7 @@ export const PosScreen: React.FC<PosScreenProps> = ({
               <h3 className="text-xs font-bold uppercase tracking-wide text-slate-800">
                 {modalMode === 'QTY' && 'Change Quantity [F2]'}
                 {modalMode === 'ITEM_DISC' && 'Item Discount [F3]'}
-                {modalMode === 'UNIT' && 'Change Unit [F6]'}
-                {modalMode === 'CHARGES' && 'Additional Charges [F8]'}
                 {modalMode === 'BILL_DISC' && 'Bill Discount [F9]'}
-                {modalMode === 'REMARKS' && 'Bill Remarks [F12]'}
                 {modalMode === 'SPLIT' && 'Split / Credit Payment [Ctrl+M]'}
               </h3>
               <button
@@ -1532,7 +1443,7 @@ export const PosScreen: React.FC<PosScreenProps> = ({
                 )}
                 <input
                   autoFocus
-                  type={modalMode === 'UNIT' || modalMode === 'REMARKS' ? 'text' : 'number'}
+                  type="number"
                   step="any"
                   value={modalVal}
                   onChange={(e) => setModalVal(e.target.value)}
