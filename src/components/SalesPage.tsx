@@ -52,7 +52,7 @@ export const SalesPage: React.FC<SalesPageProps> = ({
   onOpenVyaparImport,
 }) => {
   const today = toLocalDateInputValue();
-  const [datePreset, setDatePreset] = React.useState<'TODAY' | 'MONTH' | 'ALL' | 'CUSTOM'>('ALL');
+  const [datePreset, setDatePreset] = React.useState<'TODAY' | 'MONTH' | 'ALL' | 'CUSTOM'>('TODAY');
   const [fromDate, setFromDate] = React.useState(today);
   const [toDate, setToDate] = React.useState(today);
   const [search, setSearch] = React.useState('');
@@ -332,8 +332,21 @@ export const SalesPage: React.FC<SalesPageProps> = ({
       {/* Mobile Sale Invoice Cards */}
       <div className="md:hidden bg-white rounded-lg border border-[#dde3ec] divide-y divide-slate-100 overflow-hidden">
         {visibleSales.length === 0 ? (
-          <div className="py-10 px-4 text-center text-xs text-slate-400">
-            No sale invoices match the selected filters.
+          <div className="py-10 px-4 text-center text-xs text-slate-400 space-y-2">
+            <div>
+              {datePreset === 'TODAY'
+                ? 'No sale invoices recorded for today yet.'
+                : 'No sale invoices match the selected filters.'}
+            </div>
+            {datePreset === 'TODAY' && (
+              <button
+                type="button"
+                onClick={() => setDatePreset('ALL')}
+                className="px-3 py-1.5 rounded-md border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 font-semibold cursor-pointer"
+              >
+                Show All Time
+              </button>
+            )}
           </div>
         ) : (
           visibleSales.map((sale) => {
@@ -431,8 +444,21 @@ export const SalesPage: React.FC<SalesPageProps> = ({
             <tbody className="divide-y divide-slate-100">
               {visibleSales.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="py-12 text-center text-slate-400">
-                    No sale invoices match the selected filters.
+                  <td colSpan={8} className="py-12 text-center text-slate-400 space-y-2">
+                    <div>
+                      {datePreset === 'TODAY'
+                        ? 'No sale invoices recorded for today yet.'
+                        : 'No sale invoices match the selected filters.'}
+                    </div>
+                    {datePreset === 'TODAY' && (
+                      <button
+                        type="button"
+                        onClick={() => setDatePreset('ALL')}
+                        className="px-3 py-1.5 rounded-md border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 font-semibold cursor-pointer"
+                      >
+                        Show All Time
+                      </button>
+                    )}
                   </td>
                 </tr>
               ) : (
