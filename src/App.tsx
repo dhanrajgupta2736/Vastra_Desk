@@ -36,6 +36,7 @@ import {
   getStorageMode,
   getSupabaseAuthSession,
   importVyaparBundle,
+  isCloudBulkOperationActive,
   loadSnapshot,
   markTagsPrinted,
   onSupabaseAuthChange,
@@ -146,7 +147,17 @@ export function App() {
     setCloudConfigEpoch((e) => e + 1);
   }, []);
 
+  const refreshInFlightRef = React.useRef(false);
+  const refreshQueuedRef = React.useRef(false);
+  const lastRefreshDoneAtRef = React.useRef(0);
+  const channelStatusRef = React.useRef(syncState.channelStatus);
+
   const refresh = React.useCallback(async () => {
+    if (refreshInFlightRef.current) {
+      refreshQueuedRef.current = true;
+      return;
+    }
+    refreshInFlightRef.current = true;
     const mode = getStorageMode();
     setSyncState((prev) => ({
       ...prev,
@@ -185,7 +196,13 @@ export function App() {
         lastError: msg,
       }));
     } finally {
+      refreshInFlightRef.current = false;
+      lastRefreshDoneAtRef.current = Date.now();
       setLoading(false);
+      if (refreshQueuedRef.current) {
+        refreshQueuedRef.current = false;
+        void refresh();
+      }
     }
   }, []);
 
@@ -240,7 +257,7 @@ export function App() {
               : prev.channelStatus,
     }));
 
-    if (isOnline && getStorageMode() === 'SUPABASE') {
+    if (isOnline && getStorageMode() === 'SUPABASE' && lastRefreshDoneAtRef.current > 0) {
       void refresh();
     }
   }, [isOnline, refresh]);
@@ -257,12 +274,26 @@ export function App() {
       return;
     }
 
+    const refreshDevicesOnly = async () => {
+      const devRes = await fetchSyncDevices();
+      setSyncState((prev) => ({
+        ...prev,
+        migration002Ready: prev.migration002Ready || devRes.migration002Ready,
+        devices: devRes.devices,
+      }));
+    };
+
     const unsubscribe = subscribeToCloudRealtime(
       () => {
+        if (isCloudBulkOperationActive()) return;
         void refresh();
       },
       (status) => {
+        channelStatusRef.current = status;
         setSyncState((prev) => ({ ...prev, channelStatus: status }));
+      },
+      () => {
+        void refreshDevicesOnly();
       }
     );
 
@@ -282,15 +313,20 @@ export function App() {
       void pushHeartbeat();
     }, 60_000);
 
-    // Fallback refresh every 35s in case Realtime 002 SQL hasn't been enabled yet
+    // Only poll when Realtime WebSocket isn't LIVE, or as a gentle 5-minute safety refresh
     const pollInterval = setInterval(() => {
-      if (document.visibilityState === 'visible' && navigator.onLine) {
+      if (document.visibilityState !== 'visible' || !navigator.onLine) return;
+      if (isCloudBulkOperationActive()) return;
+      const elapsed = Date.now() - lastRefreshDoneAtRef.current;
+      if (channelStatusRef.current !== 'LIVE' || elapsed > 5 * 60_000) {
         void refresh();
       }
-    }, 35_000);
+    }, 60_000);
 
     const onVisibility = () => {
-      if (document.visibilityState === 'visible' && navigator.onLine) {
+      if (document.visibilityState !== 'visible' || !navigator.onLine) return;
+      if (isCloudBulkOperationActive()) return;
+      if (Date.now() - lastRefreshDoneAtRef.current > 60_000) {
         void refresh();
         void pushHeartbeat();
       }

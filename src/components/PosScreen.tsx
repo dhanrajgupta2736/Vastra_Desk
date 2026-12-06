@@ -738,13 +738,18 @@ export const PosScreen: React.FC<PosScreenProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   });
 
-  const matchingParties = data.parties
-    .filter((p) => {
-      const q = activeTab.customerQuery.trim().toLowerCase();
-      if (!q) return true;
-      return p.name.toLowerCase().includes(q) || p.mobile.includes(q);
-    })
-    .slice(0, 8);
+  const matchingParties = React.useMemo(() => {
+    const q = activeTab.customerQuery.trim().toLowerCase();
+    const out: Party[] = [];
+    for (let i = 0; i < data.parties.length; i += 1) {
+      const p = data.parties[i];
+      if (!q || p.name.toLowerCase().includes(q) || p.mobile.includes(q)) {
+        out.push(p);
+        if (out.length >= 8) break;
+      }
+    }
+    return out;
+  }, [data.parties, activeTab.customerQuery]);
 
   return (
     <div className="h-full flex flex-col bg-[#f3f5f8] select-none">

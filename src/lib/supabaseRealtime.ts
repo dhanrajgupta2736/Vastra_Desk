@@ -7,7 +7,7 @@ import {
 } from './cloudSync';
 import { getActiveSupabaseClient, type SupabaseConfig } from './db';
 
-const WATCHED_TABLES = [
+const WATCHED_DATA_TABLES = [
   'shop_settings',
   'cash_accounts',
   'items',
@@ -18,7 +18,6 @@ const WATCHED_TABLES = [
   'purchase_items',
   'payments',
   'tag_print_queue',
-  'sync_devices',
 ] as const;
 
 export interface SupabaseHealthResult {
@@ -215,7 +214,8 @@ export async function removeSyncDevice(deviceId: string): Promise<void> {
  */
 export function subscribeToCloudRealtime(
   onRemoteChange: (table: string) => void,
-  onStatusChange: (status: SyncChannelStatus) => void
+  onStatusChange: (status: SyncChannelStatus) => void,
+  onDeviceChange?: () => void
 ): () => void {
   const sb = getActiveSupabaseClient();
   if (!sb) {
@@ -225,6 +225,7 @@ export function subscribeToCloudRealtime(
 
   onStatusChange('CONNECTING');
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+  let deviceDebounceTimer: ReturnType<typeof setTimeout> | null = null;
   let lastChangedTable = 'items';
 
   const triggerDebouncedRefresh = (table: string) => {
@@ -232,12 +233,20 @@ export function subscribeToCloudRealtime(
     if (debounceTimer) clearTimeout(debounceTimer);
     debounceTimer = setTimeout(() => {
       onRemoteChange(lastChangedTable);
-    }, 400);
+    }, 1200);
+  };
+
+  const triggerDeviceRefresh = () => {
+    if (!onDeviceChange) return;
+    if (deviceDebounceTimer) clearTimeout(deviceDebounceTimer);
+    deviceDebounceTimer = setTimeout(() => {
+      onDeviceChange();
+    }, 2500);
   };
 
   let channel: RealtimeChannel = sb.channel(`vastradesk-pos-sync-${Date.now()}`);
 
-  for (const tbl of WATCHED_TABLES) {
+  for (const tbl of WATCHED_DATA_TABLES) {
     channel = channel.on(
       'postgres_changes',
       { event: '*', schema: 'public', table: tbl },
@@ -246,6 +255,14 @@ export function subscribeToCloudRealtime(
       }
     );
   }
+
+  channel = channel.on(
+    'postgres_changes',
+    { event: '*', schema: 'public', table: 'sync_devices' },
+    () => {
+      triggerDeviceRefresh();
+    }
+  );
 
   channel.subscribe((status) => {
     if (status === 'SUBSCRIBED') {
@@ -261,6 +278,7 @@ export function subscribeToCloudRealtime(
 
   return () => {
     if (debounceTimer) clearTimeout(debounceTimer);
+    if (deviceDebounceTimer) clearTimeout(deviceDebounceTimer);
     void sb.removeChannel(channel);
   };
 }

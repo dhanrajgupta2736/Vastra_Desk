@@ -67,6 +67,8 @@ export const SalesPage: React.FC<SalesPageProps> = ({
   const [exchangeModalOpen, setExchangeModalOpen] = React.useState(false);
   const [exchangeTargetSale, setExchangeTargetSale] = React.useState<Sale | null>(null);
   const [toast, setToast] = React.useState<string | null>(null);
+  const [page, setPage] = React.useState(0);
+  const PAGE_SIZE = 60;
 
   const itemMrpByBarcode = React.useMemo(() => {
     const map: Record<string, number> = {};
@@ -76,8 +78,16 @@ export const SalesPage: React.FC<SalesPageProps> = ({
     return map;
   }, [data.items]);
 
+  const partyById = React.useMemo(() => {
+    const map = new Map<string, (typeof data.parties)[number]>();
+    for (const p of data.parties) {
+      map.set(p.id, p);
+    }
+    return map;
+  }, [data.parties]);
+
   function getReceiptContext(sale: Sale): ReceiptRenderContext {
-    const party = sale.partyId ? data.parties.find((p) => p.id === sale.partyId) : undefined;
+    const party = sale.partyId ? partyById.get(sale.partyId) : undefined;
     return {
       customerAddress: party?.address,
       partyCurrentBalance: party ? party.currentBalance : sale.balanceDue,
@@ -85,31 +95,72 @@ export const SalesPage: React.FC<SalesPageProps> = ({
     };
   }
 
-  const filtered = data.sales.filter((s) => {
-    const dStr = toLocalDateInputValue(new Date(s.saleDate));
-    let matchDate = true;
-    if (datePreset === 'TODAY') matchDate = dStr === today;
-    else if (datePreset === 'MONTH') matchDate = dStr.slice(0, 7) === today.slice(0, 7);
-    else if (datePreset === 'CUSTOM') matchDate = dStr >= fromDate && dStr <= toDate;
-
+  const filtered = React.useMemo(() => {
     const q = search.trim().toLowerCase();
-    const matchQ =
-      !q ||
-      s.invoiceNo.toLowerCase().includes(q) ||
-      s.customerName.toLowerCase().includes(q) ||
-      s.customerMobile.includes(q);
+    return data.sales.filter((s) => {
+      let matchDate = true;
+      if (datePreset !== 'ALL') {
+        const dStr = toLocalDateInputValue(new Date(s.saleDate));
+        if (datePreset === 'TODAY') matchDate = dStr === today;
+        else if (datePreset === 'MONTH') matchDate = dStr.slice(0, 7) === today.slice(0, 7);
+        else if (datePreset === 'CUSTOM') matchDate = dStr >= fromDate && dStr <= toDate;
+      }
 
-    const matchStatus =
-      statusFilter === 'ALL' ||
-      (statusFilter === 'PAID' && s.balanceDue <= 0) ||
-      (statusFilter === 'UNPAID' && s.balanceDue > 0);
+      const matchQ =
+        !q ||
+        s.invoiceNo.toLowerCase().includes(q) ||
+        s.customerName.toLowerCase().includes(q) ||
+        s.customerMobile.includes(q);
 
-    return matchDate && matchQ && matchStatus;
-  });
+      const matchStatus =
+        statusFilter === 'ALL' ||
+        (statusFilter === 'PAID' && s.balanceDue <= 0) ||
+        (statusFilter === 'UNPAID' && s.balanceDue > 0);
 
-  const totalAmount = filtered.reduce((sum, s) => sum + s.netTotal, 0);
-  const totalBalance = filtered.reduce((sum, s) => sum + s.balanceDue, 0);
-  const totalReceived = Math.max(0, totalAmount - totalBalance);
+      return matchDate && matchQ && matchStatus;
+    });
+  }, [data.sales, datePreset, today, fromDate, toDate, search, statusFilter]);
+
+  React.useEffect(() => {
+    setPage(0);
+  }, [datePreset, fromDate, toDate, search, statusFilter]);
+
+  const { totalAmount, totalBalance, totalReceived } = React.useMemo(() => {
+    let amt = 0;
+    let bal = 0;
+    for (let i = 0; i < filtered.length; i += 1) {
+      amt += filtered[i].netTotal;
+      bal += filtered[i].balanceDue;
+    }
+    return {
+      totalAmount: amt,
+      totalBalance: bal,
+      totalReceived: Math.max(0, amt - bal),
+    };
+  }, [filtered]);
+
+  const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+  const safePage = Math.min(page, totalPages - 1);
+  const visibleSales = React.useMemo(
+    () => filtered.slice(safePage * PAGE_SIZE, (safePage + 1) * PAGE_SIZE),
+    [filtered, safePage]
+  );
+
+  // Pre-index exchange children ONCE in O(S) instead of scanning data.sales per rendered row
+  const exchangesByParentNo = React.useMemo(() => {
+    const map = new Map<string, Sale[]>();
+    for (let i = 0; i < data.sales.length; i += 1) {
+      const s = data.sales[i];
+      if (!isSaleAnExchange(s)) continue;
+      const ref = getExchangeRefInvoiceNo(s);
+      if (!ref) continue;
+      const key = ref.trim().toUpperCase();
+      const list = map.get(key);
+      if (list) list.push(s);
+      else map.set(key, [s]);
+    }
+    return map;
+  }, [data.sales]);
 
   function notify(msg: string) {
     setToast(msg);
@@ -280,12 +331,12 @@ export const SalesPage: React.FC<SalesPageProps> = ({
 
       {/* Mobile Sale Invoice Cards */}
       <div className="md:hidden bg-white rounded-lg border border-[#dde3ec] divide-y divide-slate-100 overflow-hidden">
-        {filtered.length === 0 ? (
+        {visibleSales.length === 0 ? (
           <div className="py-10 px-4 text-center text-xs text-slate-400">
             No sale invoices match the selected filters.
           </div>
         ) : (
-          filtered.map((sale) => {
+          visibleSales.map((sale) => {
             const cust = getReceiptCustomerDisplay(sale);
             const isExch = isSaleAnExchange(sale);
             return (
@@ -378,19 +429,25 @@ export const SalesPage: React.FC<SalesPageProps> = ({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {filtered.length === 0 ? (
+              {visibleSales.length === 0 ? (
                 <tr>
                   <td colSpan={8} className="py-12 text-center text-slate-400">
                     No sale invoices match the selected filters.
                   </td>
                 </tr>
               ) : (
-                filtered.map((sale) => {
+                visibleSales.map((sale) => {
                   const isExch = isSaleAnExchange(sale);
                   const refInvoiceNo = isExch ? getExchangeRefInvoiceNo(sale) : null;
-                  const returnableLines = !isExch
-                    ? buildReturnableLines(sale, data.sales)
+                  const childExchanges = !isExch
+                    ? (exchangesByParentNo.get(sale.invoiceNo.trim().toUpperCase()) ?? [])
                     : [];
+                  const returnableLines =
+                    !isExch && childExchanges.length > 0
+                      ? buildReturnableLines(sale, childExchanges)
+                      : !isExch
+                        ? buildReturnableLines(sale, [])
+                        : [];
                   const totalReturnableLeft = returnableLines.reduce(
                     (sum, l) => sum + l.maxReturnableQty,
                     0
@@ -555,6 +612,37 @@ export const SalesPage: React.FC<SalesPageProps> = ({
           </table>
         </div>
       </div>
+
+      {filtered.length > PAGE_SIZE && (
+        <div className="bg-white rounded-lg border border-[#dde3ec] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="text-slate-600 tabular-nums">
+            Showing <b>{safePage * PAGE_SIZE + 1}</b>–
+            <b>{Math.min((safePage + 1) * PAGE_SIZE, filtered.length)}</b> of{' '}
+            <b>{filtered.length.toLocaleString()}</b> invoices
+          </div>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={safePage <= 0}
+              onClick={() => setPage((p) => Math.max(0, p - 1))}
+              className="px-3 py-1.5 rounded border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-40 font-semibold cursor-pointer"
+            >
+              Prev
+            </button>
+            <span className="px-2 font-semibold text-slate-700 tabular-nums">
+              Page {safePage + 1} / {totalPages}
+            </span>
+            <button
+              type="button"
+              disabled={safePage >= totalPages - 1}
+              onClick={() => setPage((p) => Math.min(totalPages - 1, p + 1))}
+              className="px-3 py-1.5 rounded border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-40 font-semibold cursor-pointer"
+            >
+              Next
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* View Invoice Details, Thermal Receipt & WhatsApp Preview Modal */}
       {selectedSale && (

@@ -412,19 +412,44 @@ export async function loadSnapshot(): Promise<AppDataSnapshot> {
   }
 }
 
+let bulkOperationActive = false;
+
+export function isCloudBulkOperationActive(): boolean {
+  return bulkOperationActive;
+}
+
 async function fetchAllRows<T>(
   fetchPage: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: unknown }>
 ): Promise<T[]> {
   const pageSize = 1000;
-  const all: T[] = [];
-  let from = 0;
+  const first = await fetchPage(0, pageSize - 1);
+  if (first.error) throw first.error;
+  const firstRows = first.data ?? [];
+  if (firstRows.length < pageSize) {
+    return firstRows;
+  }
+
+  // Probe parallel pages in batches of 4 so 10k-15k rows finish in ~1s instead of 15+ sequential RTTs
+  const all: T[] = [...firstRows];
+  let offset = pageSize;
+  const waveSize = 4;
   while (true) {
-    const { data, error } = await fetchPage(from, from + pageSize - 1);
-    if (error) throw error;
-    const rows = data ?? [];
-    all.push(...rows);
-    if (rows.length < pageSize) break;
-    from += pageSize;
+    const offsets = Array.from({ length: waveSize }, (_, idx) => offset + idx * pageSize);
+    const results = await Promise.all(
+      offsets.map((start) => fetchPage(start, start + pageSize - 1))
+    );
+    let reachedEnd = false;
+    for (const res of results) {
+      if (res.error) throw res.error;
+      const chunk = res.data ?? [];
+      all.push(...chunk);
+      if (chunk.length < pageSize) {
+        reachedEnd = true;
+        break;
+      }
+    }
+    if (reachedEnd) break;
+    offset += waveSize * pageSize;
   }
   return all;
 }
@@ -1640,6 +1665,19 @@ function normalizePartyPhoneKey(mobile: string): string {
 }
 
 export async function importVyaparBundle(
+  bundle: ParsedVyaparBundle,
+  options: VyaparMigrationOptions,
+  onProgress?: (label: string) => void
+): Promise<VyaparMigrationResult> {
+  bulkOperationActive = true;
+  try {
+    return await importVyaparBundleInner(bundle, options, onProgress);
+  } finally {
+    bulkOperationActive = false;
+  }
+}
+
+async function importVyaparBundleInner(
   bundle: ParsedVyaparBundle,
   options: VyaparMigrationOptions,
   onProgress?: (label: string) => void

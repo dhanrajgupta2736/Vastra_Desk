@@ -51,6 +51,7 @@ export const PartiesPage: React.FC<PartiesPageProps> = ({
   const [payMode, setPayMode] = React.useState<'CASH' | 'PHONEPE' | 'BANK'>('CASH');
   const [payNotes, setPayNotes] = React.useState('');
   const [toast, setToast] = React.useState<string | null>(null);
+  const [visibleLimit, setVisibleLimit] = React.useState(80);
 
   React.useEffect(() => {
     if (selectedParty) {
@@ -59,12 +60,23 @@ export const PartiesPage: React.FC<PartiesPageProps> = ({
     }
   }, [data.parties, selectedParty]);
 
-  const filtered = data.parties.filter((p) => {
+  const filtered = React.useMemo(() => {
     const q = search.trim().toLowerCase();
-    const matchQ = !q || p.name.toLowerCase().includes(q) || p.mobile.includes(q);
-    const matchT = typeFilter === 'ALL' || p.partyType === typeFilter;
-    return matchQ && matchT;
-  });
+    return data.parties.filter((p) => {
+      const matchQ = !q || p.name.toLowerCase().includes(q) || p.mobile.includes(q);
+      const matchT = typeFilter === 'ALL' || p.partyType === typeFilter;
+      return matchQ && matchT;
+    });
+  }, [data.parties, search, typeFilter]);
+
+  React.useEffect(() => {
+    setVisibleLimit(80);
+  }, [search, typeFilter]);
+
+  const visibleParties = React.useMemo(
+    () => filtered.slice(0, visibleLimit),
+    [filtered, visibleLimit]
+  );
 
   function notify(msg: string) {
     setToast(msg);
@@ -210,7 +222,7 @@ export const PartiesPage: React.FC<PartiesPageProps> = ({
           </div>
 
           <div className="divide-y divide-slate-100 max-h-[540px] overflow-y-auto">
-            {filtered.map((p) => {
+            {visibleParties.map((p) => {
               const active = selectedParty?.id === p.id;
               return (
                 <button
@@ -250,6 +262,20 @@ export const PartiesPage: React.FC<PartiesPageProps> = ({
                 </button>
               );
             })}
+            {filtered.length > visibleParties.length && (
+              <div className="p-3 bg-slate-50 text-center space-y-1.5">
+                <div className="text-[11px] text-slate-500">
+                  Showing {visibleParties.length} of {filtered.length.toLocaleString()} parties (search above to filter instantly)
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setVisibleLimit((v) => v + 200)}
+                  className="px-3 py-1.5 rounded-md border border-slate-300 bg-white hover:bg-slate-100 text-xs font-semibold text-slate-700 cursor-pointer"
+                >
+                  Load 200 More
+                </button>
+              </div>
+            )}
           </div>
         </div>
 

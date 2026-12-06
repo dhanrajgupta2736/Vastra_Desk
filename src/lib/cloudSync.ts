@@ -498,10 +498,25 @@ export function readCloudCacheSnapshot(): AppDataSnapshot | null {
 
 export function writeCloudCacheSnapshot(snapshot: AppDataSnapshot): void {
   try {
-    localStorage.setItem(CLOUD_CACHE_KEY, JSON.stringify(snapshot));
+    // Cap historical transaction slices in localStorage fallback cache so 10k+ imported bills
+    // don't exceed browser ~5MB quota or freeze the UI thread with massive JSON serialization.
+    const compact: AppDataSnapshot =
+      snapshot.sales.length > 600 || snapshot.purchases.length > 300 || snapshot.payments.length > 400
+        ? {
+            ...snapshot,
+            sales: snapshot.sales.slice(0, 600),
+            purchases: snapshot.purchases.slice(0, 300),
+            payments: snapshot.payments.slice(0, 400),
+          }
+        : snapshot;
+    localStorage.setItem(CLOUD_CACHE_KEY, JSON.stringify(compact));
     localStorage.setItem(LAST_SYNC_AT_KEY, new Date().toISOString());
   } catch {
-    // ignore quota errors
+    try {
+      localStorage.setItem(LAST_SYNC_AT_KEY, new Date().toISOString());
+    } catch {
+      // ignore quota errors
+    }
   }
 }
 

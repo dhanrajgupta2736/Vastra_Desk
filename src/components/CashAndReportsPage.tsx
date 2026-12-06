@@ -278,7 +278,7 @@ export const CashAndReportsPage: React.FC<CashAndReportsPageProps> = ({ data, on
                     </td>
                   </tr>
                 ) : (
-                  itemProfits.map((row) => {
+                  itemProfits.slice(0, 100).map((row) => {
                     const profit = round2(row.revenue - row.cost);
                     return (
                       <tr key={row.barcode}>

@@ -43,20 +43,60 @@ export const Dashboard: React.FC<DashboardProps> = ({
   const [periodId, setPeriodId] = React.useState<DashboardPeriodId>('THIS_MONTH');
   const periodOptions = React.useMemo(() => getDashboardPeriodOptions(), []);
 
-  const receivables = data.parties.filter((p) => p.currentBalance > 0);
-  const totalReceivable = receivables.reduce((s, p) => s + p.currentBalance, 0);
+  const {
+    receivablesCount,
+    totalReceivable,
+    payablesCount,
+    totalPayable,
+  } = React.useMemo(() => {
+    let recCnt = 0;
+    let recSum = 0;
+    let payCnt = 0;
+    let paySum = 0;
+    for (let i = 0; i < data.parties.length; i += 1) {
+      const bal = data.parties[i].currentBalance;
+      if (bal > 0) {
+        recCnt += 1;
+        recSum += bal;
+      } else if (bal < 0) {
+        payCnt += 1;
+        paySum += Math.abs(bal);
+      }
+    }
+    return {
+      receivablesCount: recCnt,
+      totalReceivable: recSum,
+      payablesCount: payCnt,
+      totalPayable: paySum,
+    };
+  }, [data.parties]);
 
-  const payables = data.parties.filter((p) => p.currentBalance < 0);
-  const totalPayable = payables.reduce((s, p) => s + Math.abs(p.currentBalance), 0);
+  const { stockValue, totalPcs, lowStockItems } = React.useMemo(() => {
+    const low: typeof data.items = [];
+    let pcs = 0;
+    for (let i = 0; i < data.items.length; i += 1) {
+      const it = data.items[i];
+      pcs += Math.max(0, it.currentStock);
+      if (it.isActive && it.currentStock <= it.minStockAlert) low.push(it);
+    }
+    return {
+      stockValue: computeStockValuation(data.items),
+      totalPcs: pcs,
+      lowStockItems: low,
+    };
+  }, [data.items]);
 
-  const stockValue = computeStockValuation(data.items);
-  const totalPcs = data.items.reduce((s, i) => s + Math.max(0, i.currentStock), 0);
-  const lowStockItems = data.items.filter(
-    (i) => i.isActive && i.currentStock <= i.minStockAlert
-  );
+  const { pendingTags, pendingTagCount } = React.useMemo(() => {
+    const tags = data.tagQueue.filter((t) => t.status === 'PENDING');
+    return {
+      pendingTags: tags,
+      pendingTagCount: tags.reduce((s, t) => s + t.qtyToPrint, 0),
+    };
+  }, [data.tagQueue]);
 
-  const pendingTags = data.tagQueue.filter((t) => t.status === 'PENDING');
-  const pendingTagCount = pendingTags.reduce((s, t) => s + t.qtyToPrint, 0);
+  // Use receivablesCount & payablesCount cleanly below
+  const receivables = { length: receivablesCount };
+  const payables = { length: payablesCount };
 
   // Build daily (This/Last Month) or monthly (Diwali-to-Diwali FY) sales series
   const series = React.useMemo(
