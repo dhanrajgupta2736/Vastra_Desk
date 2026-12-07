@@ -2,6 +2,7 @@
  * VastraDesk Apparel — clean geometric emblem SVG for demo thermal receipts.
  */
 export const KST_LOGO_EMBLEM_CROP_RATIO = 88 / 132;
+export const KST_LOGO_EMBLEM_CROP = { x: 65 / 260, y: 10 / 132, w: 130 / 260, h: 72 / 132 } as const;
 
 export const KST_LOGO_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 260 132" width="260" height="132" role="img" aria-label="VastraDesk Apparel">
   <rect x="65" y="10" width="130" height="72" rx="14" fill="#141c2f" />

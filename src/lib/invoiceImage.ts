@@ -1,5 +1,5 @@
 import type { Sale, ShopSettings } from '../types';
-import { KST_LOGO_DATA_URI, KST_LOGO_EMBLEM_CROP_RATIO } from './kstLogo';
+import { KST_LOGO_DATA_URI, KST_LOGO_EMBLEM_CROP } from './kstLogo';
 import {
   formatPaymentModeLabel,
   formatReceiptDateParts,
@@ -203,9 +203,14 @@ export function renderInvoicePngDataUrl(
   const totalQty = sale.items.reduce((sum, l) => sum + l.qty, 0);
 
   const logoImg = getReadyLogoImage();
-  const logoDrawH = logoImg ? 58 : 0;
-  const logoGapAfter = logoImg ? 10 : 0;
-  const cursiveBoxH = 38;
+  const logoDrawH = logoImg ? 74 : 0;
+  const srcX = logoImg ? Math.round(logoImg.naturalWidth * KST_LOGO_EMBLEM_CROP.x) : 0;
+  const srcY = logoImg ? Math.round(logoImg.naturalHeight * KST_LOGO_EMBLEM_CROP.y) : 0;
+  const srcW = logoImg ? Math.max(1, Math.round(logoImg.naturalWidth * KST_LOGO_EMBLEM_CROP.w)) : 0;
+  const srcH = logoImg ? Math.max(1, Math.round(logoImg.naturalHeight * KST_LOGO_EMBLEM_CROP.h)) : 0;
+  const logoDrawW = logoImg && srcH > 0 ? Math.round((srcW / srcH) * logoDrawH) : 0;
+  const logoGapRight = logoImg ? 18 : 0;
+  const shopHeader = formatInvoiceShopHeaderLines(settings);
   const addressLine = (settings.shopAddress || '').trim();
   const contactLine = [
     settings.shopPhone ? `Ph: ${settings.shopPhone}` : '',
@@ -213,19 +218,14 @@ export function renderInvoicePngDataUrl(
   ]
     .filter(Boolean)
     .join('   |   ');
+  const textBlockH = 38 + (addressLine ? 22 : 0) + (contactLine ? 18 : 0);
+  const topRowH = Math.max(logoDrawH, textBlockH);
 
   const W = 900;
   const pad = 28;
   const contentW = W - pad * 2;
   const rowH = 34;
-  const headerTopH =
-    4 +
-    logoDrawH +
-    logoGapAfter +
-    cursiveBoxH +
-    (addressLine ? 22 : 0) +
-    (contactLine ? 19 : 0) +
-    14;
+  const headerTopH = topRowH + 14;
   const headerMetaH = 74;
   const headerBlockH = headerTopH + headerMetaH;
   const tableHeaderH = 32;
@@ -255,57 +255,47 @@ export function renderInvoicePngDataUrl(
   const darkText = '#111827';
   const mutedText = '#4b5563';
 
-  let y = pad + 4;
+  const topY = pad;
 
-  // Business Logo Emblem (cropped above bottom caption so cursive title takes focus)
-  if (logoImg) {
-    const srcW = logoImg.naturalWidth;
-    const srcH = Math.max(1, Math.round(logoImg.naturalHeight * KST_LOGO_EMBLEM_CROP_RATIO));
-    const drawW = Math.round((srcW / srcH) * logoDrawH);
-    ctx.drawImage(
-      logoImg,
-      0,
-      0,
-      srcW,
-      srcH,
-      Math.round((W - drawW) / 2),
-      y,
-      drawW,
-      logoDrawH
-    );
-    y += logoDrawH + logoGapAfter;
+  // Business Logo Emblem anchored at the leftmost side
+  if (logoImg && logoDrawW > 0) {
+    const logoY = topY + Math.round((topRowH - logoDrawH) / 2);
+    ctx.drawImage(logoImg, srcX, srcY, srcW, srcH, pad, logoY, logoDrawW, logoDrawH);
   }
 
-  // Fancy Cursive Business Name
-  const displayShopName = formatInvoiceShopHeaderLines(settings).title;
+  // Fancy Cursive Business Name + Address, Phone & Email beside the logo
+  const textX = logoImg && logoDrawW > 0 ? pad + logoDrawW + logoGapRight : W / 2;
+  const maxHeaderTextW = logoImg && logoDrawW > 0 ? contentW - logoDrawW - logoGapRight : contentW;
+  let ty = topY + Math.round((topRowH - textBlockH) / 2);
+
+  const displayShopName = shopHeader.title;
   ctx.fillStyle = '#141c2f';
-  ctx.textAlign = 'center';
-  let cursiveFontPx = 44;
+  ctx.textAlign = logoImg && logoDrawW > 0 ? 'left' : 'center';
+  let cursiveFontPx = 42;
   const buildCursiveFont = (px: number) =>
     `${px}px "Great Vibes", "Dancing Script", "Lucida Calligraphy", "Brush Script MT", "Segoe Script", cursive`;
   ctx.font = buildCursiveFont(cursiveFontPx);
-  while (cursiveFontPx > 26 && ctx.measureText(displayShopName).width > contentW - 40) {
+  while (cursiveFontPx > 26 && ctx.measureText(displayShopName).width > maxHeaderTextW - 8) {
     cursiveFontPx -= 2;
     ctx.font = buildCursiveFont(cursiveFontPx);
   }
-  ctx.fillText(displayShopName, W / 2, y + 32);
-  y += cursiveBoxH;
+  ctx.fillText(displayShopName, textX, ty + 31);
+  ty += 38;
 
-  // Address, Phone Number & Email ID below business name
   ctx.fillStyle = '#374151';
   ctx.font = '12px "Segoe UI", Arial, sans-serif';
   if (addressLine) {
-    ctx.fillText(truncateText(ctx, addressLine, contentW), W / 2, y + 16);
-    y += 22;
+    ctx.fillText(truncateText(ctx, addressLine, maxHeaderTextW), textX, ty + 15);
+    ty += 22;
   }
   if (contactLine) {
     ctx.fillStyle = mutedText;
-    ctx.fillText(truncateText(ctx, contactLine, contentW), W / 2, y + 14);
-    y += 19;
+    ctx.fillText(truncateText(ctx, contactLine, maxHeaderTextW), textX, ty + 13);
+    ty += 18;
   }
 
   // Divider line
-  y += 10;
+  let y = topY + topRowH + 14;
   ctx.strokeStyle = '#e5e7eb';
   ctx.lineWidth = 1;
   ctx.beginPath();
