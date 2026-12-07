@@ -8,7 +8,11 @@ import {
   getResolvedReceiptConfig,
 } from './printLayouts';
 import { formatBillWhatsAppMessage, sendWhatsAppSmart } from './whatsappClient';
-import { amountToIndianWords } from './invoiceImage';
+import {
+  amountToIndianWords,
+  formatCursiveShopName,
+  formatInvoiceShopHeaderLines,
+} from './invoiceImage';
 import type { Sale, ShopSettings } from '../types';
 
 const settings: ShopSettings = {
@@ -189,6 +193,15 @@ test('amountToIndianWords formats Indian rupees accurately', () => {
   assert.equal(amountToIndianWords(2050), 'Two Thousand Fifty Rupees only');
   assert.equal(amountToIndianWords(0), 'Zero Rupees only');
   assert.equal(amountToIndianWords(125340), 'One Lakh Twenty Five Thousand Three Hundred Forty Rupees only');
+});
+
+test('formatInvoiceShopHeaderLines formats cursive shop title, address, phone number, and email cleanly', () => {
+  const header = formatInvoiceShopHeaderLines(settings);
+  assert.equal(header.title, settings.shopName);
+  assert.equal(header.contactLines[0], settings.shopAddress);
+  assert.ok(header.contactLines[1].includes(settings.shopPhone));
+  assert.ok(header.contactLines[1].includes(settings.receiptConfig?.shopEmail || ''));
+  assert.equal(formatCursiveShopName('VASTRADESK APPAREL'), 'Vastradesk Apparel');
 });
 
 test('sendWhatsAppSmart returns SKIPPED notOnWhatsApp when local bridge says number is unregistered, and DIRECT ok when registered', async () => {

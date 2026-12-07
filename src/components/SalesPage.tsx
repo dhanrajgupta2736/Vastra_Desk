@@ -20,7 +20,11 @@ import { exportSalesToExcel } from '../lib/excel';
 import { formatDateTimeShort, formatInr, toLocalDateInputValue } from '../lib/format';
 import { printReceipt } from '../lib/printerBridge';
 import { formatBillWhatsAppMessage, sendWhatsAppSmart } from '../lib/whatsappClient';
-import { renderInvoicePngDataUrl } from '../lib/invoiceImage';
+import {
+  ensureInvoiceAssetsReady,
+  renderInvoicePngDataUrl,
+  renderInvoicePngDataUrlAsync,
+} from '../lib/invoiceImage';
 import { ReceiptPreviewCard } from './ReceiptPreviewCard';
 import { ExchangeModal } from './ExchangeModal';
 import {
@@ -67,8 +71,20 @@ export const SalesPage: React.FC<SalesPageProps> = ({
   const [exchangeModalOpen, setExchangeModalOpen] = React.useState(false);
   const [exchangeTargetSale, setExchangeTargetSale] = React.useState<Sale | null>(null);
   const [toast, setToast] = React.useState<string | null>(null);
+  const [invoiceAssetsTick, setInvoiceAssetsTick] = React.useState(0);
   const [page, setPage] = React.useState(0);
   const PAGE_SIZE = 60;
+
+  React.useEffect(() => {
+    if (!selectedSale || modalTab !== 'WHATSAPP') return;
+    let active = true;
+    void ensureInvoiceAssetsReady().then(() => {
+      if (active) setInvoiceAssetsTick((n) => n + 1);
+    });
+    return () => {
+      active = false;
+    };
+  }, [selectedSale, modalTab]);
 
   const itemMrpByBarcode = React.useMemo(() => {
     const map: Record<string, number> = {};
@@ -195,8 +211,8 @@ export const SalesPage: React.FC<SalesPageProps> = ({
     }
   }
 
-  function downloadInvoicePng(sale: Sale) {
-    const dataUrl = renderInvoicePngDataUrl(sale, data.settings, getReceiptContext(sale));
+  async function downloadInvoicePng(sale: Sale) {
+    const dataUrl = await renderInvoicePngDataUrlAsync(sale, data.settings, getReceiptContext(sale));
     if (!dataUrl) {
       notify('Could not generate invoice image');
       return;
@@ -782,6 +798,7 @@ export const SalesPage: React.FC<SalesPageProps> = ({
               <div className="bg-[#efeae2] rounded-lg p-4 space-y-3">
                 <div className="bg-white rounded-lg shadow-xs border border-slate-200 p-3 max-w-md mx-auto space-y-2.5">
                   {(() => {
+                    void invoiceAssetsTick;
                     const imgUri = renderInvoicePngDataUrl(
                       selectedSale,
                       data.settings,
@@ -809,7 +826,7 @@ export const SalesPage: React.FC<SalesPageProps> = ({
                   </button>
                   <button
                     type="button"
-                    onClick={() => downloadInvoicePng(selectedSale)}
+                    onClick={() => void downloadInvoicePng(selectedSale)}
                     className="px-3.5 py-2 rounded-lg bg-white border border-slate-300 hover:bg-slate-50 text-slate-800 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
                   >
                     <ImageDown className="w-3.5 h-3.5" /> Download Bill Image

@@ -1,4 +1,5 @@
 import type { Sale, ShopSettings } from '../types';
+import { KST_LOGO_DATA_URI, KST_LOGO_EMBLEM_CROP_RATIO } from './kstLogo';
 import {
   formatPaymentModeLabel,
   formatReceiptDateParts,
@@ -7,6 +8,93 @@ import {
   getResolvedReceiptConfig,
   type ReceiptRenderContext,
 } from './printLayouts';
+
+let cachedLogoImage: HTMLImageElement | null = null;
+let logoLoadPromise: Promise<HTMLImageElement | null> | null = null;
+let assetsWarmupPromise: Promise<void> | null = null;
+
+function loadLogoImageAsync(): Promise<HTMLImageElement | null> {
+  if (typeof Image === 'undefined') return Promise.resolve(null);
+  if (cachedLogoImage && cachedLogoImage.complete && cachedLogoImage.naturalWidth > 0) {
+    return Promise.resolve(cachedLogoImage);
+  }
+  if (!logoLoadPromise) {
+    logoLoadPromise = new Promise((resolve) => {
+      const img = new Image();
+      img.onload = () => {
+        cachedLogoImage = img;
+        resolve(img);
+      };
+      img.onerror = () => resolve(null);
+      img.src = KST_LOGO_DATA_URI;
+      if (img.complete && img.naturalWidth > 0) {
+        cachedLogoImage = img;
+        resolve(img);
+      }
+    });
+  }
+  return logoLoadPromise;
+}
+
+if (typeof window !== 'undefined') {
+  void loadLogoImageAsync();
+}
+
+export function ensureInvoiceAssetsReady(): Promise<void> {
+  if (typeof document === 'undefined') return Promise.resolve();
+  if (!assetsWarmupPromise) {
+    assetsWarmupPromise = (async () => {
+      const tasks: Promise<unknown>[] = [loadLogoImageAsync()];
+      if ('fonts' in document && document.fonts?.load) {
+        tasks.push(
+          Promise.race([
+            Promise.all([
+              document.fonts.load('44px "Great Vibes"'),
+              document.fonts.load('700 40px "Dancing Script"'),
+            ]),
+            new Promise((resolve) => setTimeout(resolve, 900)),
+          ]).catch(() => undefined)
+        );
+      }
+      await Promise.all(tasks);
+    })();
+  }
+  return assetsWarmupPromise;
+}
+
+function getReadyLogoImage(): HTMLImageElement | null {
+  if (cachedLogoImage && cachedLogoImage.complete && cachedLogoImage.naturalWidth > 0) {
+    return cachedLogoImage;
+  }
+  return null;
+}
+
+export function formatCursiveShopName(rawName: string): string {
+  const clean = (rawName || '').trim() || 'VastraDesk Apparel';
+  if (clean === clean.toUpperCase()) {
+    return clean
+      .toLowerCase()
+      .replace(/\b\w/g, (ch) => ch.toUpperCase());
+  }
+  return clean;
+}
+
+export function formatInvoiceShopHeaderLines(settings: ShopSettings): {
+  title: string;
+  contactLines: string[];
+} {
+  const cfg = getResolvedReceiptConfig(settings);
+  const title = formatCursiveShopName(settings.shopName);
+  const addressLine = (settings.shopAddress || '').trim();
+  const phoneEmailLine = [
+    settings.shopPhone ? `Ph: ${settings.shopPhone}` : '',
+    cfg.shopEmail ? `Email: ${cfg.shopEmail}` : '',
+  ]
+    .filter(Boolean)
+    .join('   |   ');
+  const contactLines = [addressLine, phoneEmailLine].filter(Boolean);
+  return { title, contactLines };
+}
 
 const ONES = [
   '',
@@ -114,11 +202,32 @@ export function renderInvoicePngDataUrl(
   const totalDisc = Math.round((sale.itemDiscountTotal + sale.billDiscountAmount) * 100) / 100;
   const totalQty = sale.items.reduce((sum, l) => sum + l.qty, 0);
 
+  const logoImg = getReadyLogoImage();
+  const logoDrawH = logoImg ? 58 : 0;
+  const logoGapAfter = logoImg ? 10 : 0;
+  const cursiveBoxH = 38;
+  const addressLine = (settings.shopAddress || '').trim();
+  const contactLine = [
+    settings.shopPhone ? `Ph: ${settings.shopPhone}` : '',
+    cfg.shopEmail ? `Email: ${cfg.shopEmail}` : '',
+  ]
+    .filter(Boolean)
+    .join('   |   ');
+
   const W = 900;
   const pad = 28;
   const contentW = W - pad * 2;
   const rowH = 34;
-  const headerBlockH = 128;
+  const headerTopH =
+    4 +
+    logoDrawH +
+    logoGapAfter +
+    cursiveBoxH +
+    (addressLine ? 22 : 0) +
+    (contactLine ? 19 : 0) +
+    14;
+  const headerMetaH = 74;
+  const headerBlockH = headerTopH + headerMetaH;
   const tableHeaderH = 32;
   const tableRowsH = Math.max(1, sale.items.length) * rowH + 34; // items + total row
   const bottomBlockH = 215;
@@ -148,23 +257,55 @@ export function renderInvoicePngDataUrl(
 
   let y = pad + 4;
 
-  // Shop Name Header
-  ctx.fillStyle = darkText;
-  ctx.font = 'bold 20px "Segoe UI", Arial, sans-serif';
-  ctx.textAlign = 'center';
-  ctx.fillText(settings.shopName.toUpperCase(), W / 2, y + 18);
+  // Business Logo Emblem (cropped above bottom caption so cursive title takes focus)
+  if (logoImg) {
+    const srcW = logoImg.naturalWidth;
+    const srcH = Math.max(1, Math.round(logoImg.naturalHeight * KST_LOGO_EMBLEM_CROP_RATIO));
+    const drawW = Math.round((srcW / srcH) * logoDrawH);
+    ctx.drawImage(
+      logoImg,
+      0,
+      0,
+      srcW,
+      srcH,
+      Math.round((W - drawW) / 2),
+      y,
+      drawW,
+      logoDrawH
+    );
+    y += logoDrawH + logoGapAfter;
+  }
 
-  ctx.fillStyle = mutedText;
+  // Fancy Cursive Business Name
+  const displayShopName = formatInvoiceShopHeaderLines(settings).title;
+  ctx.fillStyle = '#141c2f';
+  ctx.textAlign = 'center';
+  let cursiveFontPx = 44;
+  const buildCursiveFont = (px: number) =>
+    `${px}px "Great Vibes", "Dancing Script", "Lucida Calligraphy", "Brush Script MT", "Segoe Script", cursive`;
+  ctx.font = buildCursiveFont(cursiveFontPx);
+  while (cursiveFontPx > 26 && ctx.measureText(displayShopName).width > contentW - 40) {
+    cursiveFontPx -= 2;
+    ctx.font = buildCursiveFont(cursiveFontPx);
+  }
+  ctx.fillText(displayShopName, W / 2, y + 32);
+  y += cursiveBoxH;
+
+  // Address, Phone Number & Email ID below business name
+  ctx.fillStyle = '#374151';
   ctx.font = '12px "Segoe UI", Arial, sans-serif';
-  const shopSub = [settings.shopAddress, settings.shopPhone ? `Ph: ${settings.shopPhone}` : '']
-    .filter(Boolean)
-    .join('  |  ');
-  if (shopSub) {
-    ctx.fillText(truncateText(ctx, shopSub, contentW), W / 2, y + 36);
+  if (addressLine) {
+    ctx.fillText(truncateText(ctx, addressLine, contentW), W / 2, y + 16);
+    y += 22;
+  }
+  if (contactLine) {
+    ctx.fillStyle = mutedText;
+    ctx.fillText(truncateText(ctx, contactLine, contentW), W / 2, y + 14);
+    y += 19;
   }
 
   // Divider line
-  y += 48;
+  y += 10;
   ctx.strokeStyle = '#e5e7eb';
   ctx.lineWidth = 1;
   ctx.beginPath();
@@ -374,4 +515,14 @@ export function renderInvoicePngDataUrl(
   }
 
   return canvas.toDataURL('image/png');
+}
+
+export async function renderInvoicePngDataUrlAsync(
+  sale: Sale,
+  settings: ShopSettings,
+  context?: ReceiptRenderContext
+): Promise<string | null> {
+  if (typeof document === 'undefined') return null;
+  await ensureInvoiceAssetsReady();
+  return renderInvoicePngDataUrl(sale, settings, context);
 }

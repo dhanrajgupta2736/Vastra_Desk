@@ -6,7 +6,7 @@ import {
   getResolvedReceiptConfig,
   type ReceiptRenderContext,
 } from './printLayouts';
-import { renderInvoicePngDataUrl } from './invoiceImage';
+import { renderInvoicePngDataUrlAsync } from './invoiceImage';
 
 const BRIDGE_URL = 'http://127.0.0.1:17440';
 
@@ -259,7 +259,7 @@ export async function sendWhatsAppSmart(
       if (status.status === 'CONNECTED') {
         let imageBase64: string | undefined;
         if (sale && settings) {
-          const dataUrl = renderInvoicePngDataUrl(sale, settings, context);
+          const dataUrl = await renderInvoicePngDataUrlAsync(sale, settings, context);
           if (dataUrl && dataUrl.startsWith('data:image/png;base64,')) {
             imageBase64 = dataUrl.slice('data:image/png;base64,'.length);
           }
