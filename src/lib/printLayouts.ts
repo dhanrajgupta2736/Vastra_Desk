@@ -517,8 +517,17 @@ export function buildThermalReceiptHtml(
   .c { text-align: center; }
   .r { text-align: right; }
   .b { font-weight: 700; }
-  .logo-wrap { margin: 2px auto 4px; text-align: center; }
-  .logo-img { width: 42mm; max-width: 78%; height: auto; display: inline-block; }
+  .logo-wrap { margin: 1px auto 3px; text-align: center; }
+  .logo-img {
+    width: 22mm;
+    max-width: 42%;
+    height: auto;
+    display: inline-block;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+    image-rendering: -webkit-optimize-contrast;
+    filter: contrast(1.15);
+  }
   .shop-title-fallback { font-size: ${baseFontPx + 5}px; font-weight: 800; letter-spacing: 0.2px; }
   .shop-meta { font-size: ${Math.max(8, baseFontPx - 0.8)}px; color: #111; line-height: 1.42; }
   .dashed { border-top: 1px dashed #222; margin: 6px 0; }

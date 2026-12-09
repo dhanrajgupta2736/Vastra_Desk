@@ -243,6 +243,8 @@ describe('TSC TE244 2-Up 50x38mm Garment Tag & KST Thermal Receipt Layouts', () 
     expect(html).not.toContain('ALP260');
     expect(html).not.toContain('Size M-XXL');
     expect(html).not.toContain('MRP: 700');
+    expect(html).toContain('width: 22mm;');
+    expect(html).toContain('-webkit-optimize-contrast');
     expect(html).toContain('Sub Total');
     expect(html).toContain('Current Bal.');
     expect(html).toContain('Payment Mode: CASH');

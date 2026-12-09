@@ -74,8 +74,8 @@ export const ReceiptPreviewCard: React.FC<ReceiptPreviewCardProps> = ({
           <img
             src={KST_LOGO_DATA_URI}
             alt={settings.shopName}
-            className="mx-auto mb-1.5"
-            style={{ width: '132px', maxWidth: '72%', height: 'auto' }}
+            className="mx-auto mb-1"
+            style={{ width: '70px', maxWidth: '40%', height: 'auto', filter: 'contrast(1.12)' }}
           />
         ) : (
           <div
