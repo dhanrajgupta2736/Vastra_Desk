@@ -10,8 +10,9 @@ import {
 import { formatBillWhatsAppMessage, sendWhatsAppSmart } from './whatsappClient';
 import {
   amountToIndianWords,
-  formatCursiveShopName,
+  computeInvoiceHeaderLayout,
   formatInvoiceShopHeaderLines,
+  formatInvoiceShopName,
 } from './invoiceImage';
 import type { Sale, ShopSettings } from '../types';
 
@@ -195,13 +196,28 @@ test('amountToIndianWords formats Indian rupees accurately', () => {
   assert.equal(amountToIndianWords(125340), 'One Lakh Twenty Five Thousand Three Hundred Forty Rupees only');
 });
 
-test('formatInvoiceShopHeaderLines formats cursive shop title, address, phone number, and email cleanly', () => {
+test('formatInvoiceShopHeaderLines formats shop title, centered header layout with leftmost logo, address, phone, and email cleanly', () => {
   const header = formatInvoiceShopHeaderLines(settings);
   assert.equal(header.title, settings.shopName);
   assert.equal(header.contactLines[0], settings.shopAddress);
   assert.ok(header.contactLines[1].includes(settings.shopPhone));
   assert.ok(header.contactLines[1].includes(settings.receiptConfig?.shopEmail || ''));
-  assert.equal(formatCursiveShopName('VASTRADESK APPAREL'), 'Vastradesk Apparel');
+  assert.equal(formatInvoiceShopName('VASTRADESK APPAREL'), 'Vastradesk Apparel');
+  assert.equal(formatInvoiceShopName('वस्त्रडेस्क अपैरल'), 'वस्त्रडेस्क अपैरल');
+
+  const layout = computeInvoiceHeaderLayout({
+    canvasWidth: 900,
+    pad: 28,
+    logoDrawW: 141,
+    logoDrawH: 78,
+    logoGapRight: 20,
+    hasAddress: true,
+    hasContact: true,
+  });
+  assert.equal(layout.textAlign, 'center');
+  assert.equal(layout.textCenterX, 450);
+  assert.ok(layout.maxCenteredTitleW >= 500);
+  assert.ok(layout.topRowH >= 78);
 });
 
 test('sendWhatsAppSmart returns SKIPPED notOnWhatsApp when local bridge says number is unregistered, and DIRECT ok when registered', async () => {

@@ -40,6 +40,9 @@ if (typeof window !== 'undefined') {
   void loadLogoImageAsync();
 }
 
+export const INVOICE_DISPLAY_FONT_STACK =
+  '"Tillana", "Eczar", "Nirmala UI", "Kohinoor Devanagari", sans-serif';
+
 export function ensureInvoiceAssetsReady(): Promise<void> {
   if (typeof document === 'undefined') return Promise.resolve();
   if (!assetsWarmupPromise) {
@@ -48,11 +51,14 @@ export function ensureInvoiceAssetsReady(): Promise<void> {
       if ('fonts' in document && document.fonts?.load) {
         tasks.push(
           Promise.race([
-            Promise.all([
-              document.fonts.load('44px "Great Vibes"'),
-              document.fonts.load('700 40px "Dancing Script"'),
-            ]),
-            new Promise((resolve) => setTimeout(resolve, 900)),
+            (async () => {
+              await document.fonts.ready;
+              await Promise.all([
+                document.fonts.load('800 44px "Tillana"', 'अआइईउऊकखगलसभ'),
+                document.fonts.load('800 44px "Tillana"'),
+              ]);
+            })(),
+            new Promise((resolve) => setTimeout(resolve, 1800)),
           ]).catch(() => undefined)
         );
       }
@@ -69,9 +75,9 @@ function getReadyLogoImage(): HTMLImageElement | null {
   return null;
 }
 
-export function formatCursiveShopName(rawName: string): string {
+export function formatInvoiceShopName(rawName: string): string {
   const clean = (rawName || '').trim() || 'VastraDesk Apparel';
-  if (clean === clean.toUpperCase()) {
+  if (clean === clean.toUpperCase() && /[A-Z]/.test(clean)) {
     return clean
       .toLowerCase()
       .replace(/\b\w/g, (ch) => ch.toUpperCase());
@@ -79,12 +85,14 @@ export function formatCursiveShopName(rawName: string): string {
   return clean;
 }
 
+export const formatCursiveShopName = formatInvoiceShopName;
+
 export function formatInvoiceShopHeaderLines(settings: ShopSettings): {
   title: string;
   contactLines: string[];
 } {
   const cfg = getResolvedReceiptConfig(settings);
-  const title = formatCursiveShopName(settings.shopName);
+  const title = formatInvoiceShopName(settings.shopName);
   const addressLine = (settings.shopAddress || '').trim();
   const phoneEmailLine = [
     settings.shopPhone ? `Ph: ${settings.shopPhone}` : '',
@@ -94,6 +102,74 @@ export function formatInvoiceShopHeaderLines(settings: ShopSettings): {
     .join('   |   ');
   const contactLines = [addressLine, phoneEmailLine].filter(Boolean);
   return { title, contactLines };
+}
+
+export interface InvoiceHeaderLayout {
+  logoDrawW: number;
+  logoDrawH: number;
+  logoY: number;
+  textCenterX: number;
+  maxCenteredTitleW: number;
+  maxTextW: number;
+  textStartY: number;
+  textBlockH: number;
+  topRowH: number;
+  textAlign: 'center';
+}
+
+export function computeInvoiceHeaderLayout(params: {
+  canvasWidth: number;
+  pad: number;
+  logoDrawW: number;
+  logoDrawH: number;
+  logoGapRight: number;
+  hasAddress: boolean;
+  hasContact: boolean;
+}): InvoiceHeaderLayout {
+  const { canvasWidth, pad, logoDrawW, logoDrawH, logoGapRight, hasAddress, hasContact } = params;
+  const contentW = canvasWidth - pad * 2;
+  const titleBlockH = 50;
+  const addressBlockH = hasAddress ? 21 : 0;
+  const contactBlockH = hasContact ? 19 : 0;
+  const textBlockH = titleBlockH + addressBlockH + contactBlockH;
+  const topRowH = Math.max(logoDrawH, textBlockH);
+  const topY = pad;
+  const logoY = topY + Math.round((topRowH - logoDrawH) / 2);
+  const textStartY = topY + Math.round((topRowH - textBlockH) / 2);
+  const fullCenterX = Math.round(canvasWidth / 2);
+
+  if (logoDrawW <= 0) {
+    return {
+      logoDrawW: 0,
+      logoDrawH: 0,
+      logoY,
+      textCenterX: fullCenterX,
+      maxCenteredTitleW: contentW,
+      maxTextW: contentW,
+      textStartY,
+      textBlockH,
+      topRowH,
+      textAlign: 'center',
+    };
+  }
+
+  const minTextLeft = pad + logoDrawW + logoGapRight;
+  const symmetricHalfW = Math.max(120, fullCenterX - minTextLeft);
+  const maxCenteredTitleW = Math.min(contentW, symmetricHalfW * 2);
+  const maxTextW = Math.max(120, canvasWidth - pad - minTextLeft);
+
+  return {
+    logoDrawW,
+    logoDrawH,
+    logoY,
+    textCenterX: fullCenterX,
+    maxCenteredTitleW,
+    maxTextW,
+    textStartY,
+    textBlockH,
+    topRowH,
+    textAlign: 'center',
+  };
 }
 
 const ONES = [
@@ -202,14 +278,19 @@ export function renderInvoicePngDataUrl(
   const totalDisc = Math.round((sale.itemDiscountTotal + sale.billDiscountAmount) * 100) / 100;
   const totalQty = sale.items.reduce((sum, l) => sum + l.qty, 0);
 
+  const W = 900;
+  const pad = 28;
+  const contentW = W - pad * 2;
+  const rowH = 34;
+
   const logoImg = getReadyLogoImage();
-  const logoDrawH = logoImg ? 74 : 0;
+  const logoDrawH = logoImg ? 78 : 0;
   const srcX = logoImg ? Math.round(logoImg.naturalWidth * KST_LOGO_EMBLEM_CROP.x) : 0;
   const srcY = logoImg ? Math.round(logoImg.naturalHeight * KST_LOGO_EMBLEM_CROP.y) : 0;
   const srcW = logoImg ? Math.max(1, Math.round(logoImg.naturalWidth * KST_LOGO_EMBLEM_CROP.w)) : 0;
   const srcH = logoImg ? Math.max(1, Math.round(logoImg.naturalHeight * KST_LOGO_EMBLEM_CROP.h)) : 0;
   const logoDrawW = logoImg && srcH > 0 ? Math.round((srcW / srcH) * logoDrawH) : 0;
-  const logoGapRight = logoImg ? 18 : 0;
+  const logoGapRight = logoImg ? 20 : 0;
   const shopHeader = formatInvoiceShopHeaderLines(settings);
   const addressLine = (settings.shopAddress || '').trim();
   const contactLine = [
@@ -218,13 +299,17 @@ export function renderInvoicePngDataUrl(
   ]
     .filter(Boolean)
     .join('   |   ');
-  const textBlockH = 38 + (addressLine ? 22 : 0) + (contactLine ? 18 : 0);
-  const topRowH = Math.max(logoDrawH, textBlockH);
+  const headerLayout = computeInvoiceHeaderLayout({
+    canvasWidth: W,
+    pad,
+    logoDrawW,
+    logoDrawH,
+    logoGapRight,
+    hasAddress: Boolean(addressLine),
+    hasContact: Boolean(contactLine),
+  });
+  const topRowH = headerLayout.topRowH;
 
-  const W = 900;
-  const pad = 28;
-  const contentW = W - pad * 2;
-  const rowH = 34;
   const headerTopH = topRowH + 14;
   const headerMetaH = 74;
   const headerBlockH = headerTopH + headerMetaH;
@@ -259,39 +344,45 @@ export function renderInvoicePngDataUrl(
 
   // Business Logo Emblem anchored at the leftmost side
   if (logoImg && logoDrawW > 0) {
-    const logoY = topY + Math.round((topRowH - logoDrawH) / 2);
-    ctx.drawImage(logoImg, srcX, srcY, srcW, srcH, pad, logoY, logoDrawW, logoDrawH);
+    ctx.drawImage(logoImg, srcX, srcY, srcW, srcH, pad, headerLayout.logoY, logoDrawW, logoDrawH);
   }
 
-  // Fancy Cursive Business Name + Address, Phone & Email beside the logo
-  const textX = logoImg && logoDrawW > 0 ? pad + logoDrawW + logoGapRight : W / 2;
-  const maxHeaderTextW = logoImg && logoDrawW > 0 ? contentW - logoDrawW - logoGapRight : contentW;
-  let ty = topY + Math.round((topRowH - textBlockH) / 2);
-
+  // Signboard-Style Business Name + Address, Phone & Email center-aligned in the same header band
   const displayShopName = shopHeader.title;
   ctx.fillStyle = '#141c2f';
-  ctx.textAlign = logoImg && logoDrawW > 0 ? 'left' : 'center';
-  let cursiveFontPx = 42;
-  const buildCursiveFont = (px: number) =>
-    `${px}px "Great Vibes", "Dancing Script", "Lucida Calligraphy", "Brush Script MT", "Segoe Script", cursive`;
-  ctx.font = buildCursiveFont(cursiveFontPx);
-  while (cursiveFontPx > 26 && ctx.measureText(displayShopName).width > maxHeaderTextW - 8) {
-    cursiveFontPx -= 2;
-    ctx.font = buildCursiveFont(cursiveFontPx);
+  ctx.textAlign = headerLayout.textAlign;
+  let titleFontPx = 44;
+  const buildTitleFont = (px: number) => `800 ${px}px ${INVOICE_DISPLAY_FONT_STACK}`;
+  ctx.font = buildTitleFont(titleFontPx);
+  while (titleFontPx > 28 && ctx.measureText(displayShopName).width > headerLayout.maxCenteredTitleW - 8) {
+    titleFontPx -= 2;
+    ctx.font = buildTitleFont(titleFontPx);
   }
-  ctx.fillText(displayShopName, textX, ty + 31);
-  ty += 38;
+  const measuredTitleW = ctx.measureText(displayShopName).width;
+  const minTextLeft = pad + headerLayout.logoDrawW + logoGapRight;
+  const fallbackCenterX = Math.round(minTextLeft + headerLayout.maxTextW / 2);
+  const centerBlockX =
+    headerLayout.logoDrawW > 0 && measuredTitleW > headerLayout.maxCenteredTitleW - 4
+      ? fallbackCenterX
+      : headerLayout.textCenterX;
+  const maxHeaderTextW =
+    centerBlockX === headerLayout.textCenterX ? headerLayout.maxCenteredTitleW : headerLayout.maxTextW;
+
+  let ty = headerLayout.textStartY;
+  ctx.fillText(truncateText(ctx, displayShopName, maxHeaderTextW), centerBlockX, ty + 39);
+  ty += 50;
 
   ctx.fillStyle = '#374151';
-  ctx.font = '12px "Segoe UI", Arial, sans-serif';
+  ctx.font = '12.5px "Segoe UI", Arial, sans-serif';
   if (addressLine) {
-    ctx.fillText(truncateText(ctx, addressLine, maxHeaderTextW), textX, ty + 15);
-    ty += 22;
+    ctx.fillText(truncateText(ctx, addressLine, maxHeaderTextW), centerBlockX, ty + 14);
+    ty += 21;
   }
   if (contactLine) {
     ctx.fillStyle = mutedText;
-    ctx.fillText(truncateText(ctx, contactLine, maxHeaderTextW), textX, ty + 13);
-    ty += 18;
+    ctx.font = '12px "Segoe UI", Arial, sans-serif';
+    ctx.fillText(truncateText(ctx, contactLine, maxHeaderTextW), centerBlockX, ty + 13);
+    ty += 19;
   }
 
   // Divider line
