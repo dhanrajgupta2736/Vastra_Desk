@@ -1,5 +1,5 @@
 import type { DiscountType, PaymentMode, PricingMode, Sale, SaleLineInput } from '../types';
-import { computeLineTotals, round2, roundRupee } from './calculations';
+import { computeLineTotals, round2, roundToNearest10 } from './calculations';
 
 export const EXCHANGE_POLICY_WINDOW_HOURS = 48;
 
@@ -221,7 +221,7 @@ export function computeExchangeSummary(params: {
   }
 
   const rawDiff = round2(newItemsNet - returnedCredit);
-  const netPayable = rawDiff > 0 ? roundRupee(rawDiff) : 0;
+  const netPayable = rawDiff > 0 ? roundToNearest10(rawDiff) : 0;
   const nonRefundableExcess = rawDiff < 0 ? round2(Math.abs(rawDiff)) : 0;
 
   const effectiveReceived =

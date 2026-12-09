@@ -1218,7 +1218,7 @@ export const PosScreen: React.FC<PosScreenProps> = ({
                 </div>
               </div>
 
-              {(summary.itemDiscountTotal > 0 || summary.billDiscountAmount > 0) && (
+              {(summary.itemDiscountTotal > 0 || summary.billDiscountAmount > 0 || summary.roundOff !== 0) && (
                 <div className="text-[11px] text-slate-600 space-y-0.5 border-t border-blue-200/80 pt-1.5">
                   <div className="flex justify-between">
                     <span>Subtotal</span>
@@ -1234,6 +1234,16 @@ export const PosScreen: React.FC<PosScreenProps> = ({
                     <div className="flex justify-between text-emerald-700">
                       <span>Bill Discount</span>
                       <span>-{formatInr(summary.billDiscountAmount)}</span>
+                    </div>
+                  )}
+                  {summary.roundOff !== 0 && (
+                    <div className="flex justify-between text-slate-700">
+                      <span>Round Off (to ₹10)</span>
+                      <span>
+                        {summary.roundOff > 0
+                          ? `+${formatInr(summary.roundOff)}`
+                          : `-${formatInr(Math.abs(summary.roundOff))}`}
+                      </span>
                     </div>
                   )}
                 </div>

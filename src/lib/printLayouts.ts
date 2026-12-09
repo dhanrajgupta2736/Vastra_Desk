@@ -346,8 +346,9 @@ export function buildReceiptSummaryRows(
       sale.items.some((l) => l.qty < 0 || l.isReturnLine)
   );
 
+  let newItemsNet = 0;
   if (isExchange) {
-    const newItemsNet =
+    newItemsNet =
       sale.newItemsTotal ??
       sale.items
         .filter((l) => l.qty > 0 && !l.isReturnLine)
@@ -387,6 +388,17 @@ export function buildReceiptSummaryRows(
     rows.push({
       label: 'Addl. Charges',
       value: formatReceiptNumber(sale.additionalCharges),
+    });
+  }
+
+  const rawNetBeforeRound = isExchange
+    ? Math.max(0, Math.round((newItemsNet - returnedCredit + sale.additionalCharges) * 100) / 100)
+    : Math.max(0, Math.round((sale.subtotal - totalDisc + sale.additionalCharges) * 100) / 100);
+  const roundOff = Math.round((sale.netTotal - rawNetBeforeRound) * 100) / 100;
+  if (Math.abs(roundOff) >= 0.005) {
+    rows.push({
+      label: 'Round Off',
+      value: `${roundOff > 0 ? '+' : '-'}${formatReceiptNumber(Math.abs(roundOff))}`,
     });
   }
 

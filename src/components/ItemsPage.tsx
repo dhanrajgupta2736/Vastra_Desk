@@ -35,7 +35,7 @@ const EMPTY_FORM = {
   id: undefined as string | undefined,
   barcode: '',
   name: '',
-  category: 'NIGHTY',
+  category: 'GENERAL',
   sizeRange: 'M-XXL',
   unit: 'PCS',
   retailPrice: '',
@@ -56,7 +56,6 @@ export const ItemsPage: React.FC<ItemsPageProps> = ({
   onQueueTags,
 }) => {
   const [search, setSearch] = React.useState('');
-  const [categoryFilter, setCategoryFilter] = React.useState('ALL');
   const [sizeFilter, setSizeFilter] = React.useState('ALL');
   const [lowStockOnly, setLowStockOnly] = React.useState(false);
 
@@ -81,7 +80,6 @@ export const ItemsPage: React.FC<ItemsPageProps> = ({
 
   const fileInputRef = React.useRef<HTMLInputElement>(null);
 
-  const categories = Array.from(new Set(data.items.map((i) => i.category).filter(Boolean))).sort();
   const sizes = Array.from(new Set(data.items.map((i) => i.sizeRange).filter(Boolean))).sort();
 
   const filtered = data.items.filter((i) => {
@@ -89,12 +87,10 @@ export const ItemsPage: React.FC<ItemsPageProps> = ({
     const matchSearch =
       !q ||
       i.name.toLowerCase().includes(q) ||
-      i.barcode.toLowerCase().includes(q) ||
-      i.category.toLowerCase().includes(q);
-    const matchCat = categoryFilter === 'ALL' || i.category === categoryFilter;
+      i.barcode.toLowerCase().includes(q);
     const matchSize = sizeFilter === 'ALL' || i.sizeRange === sizeFilter;
     const matchLow = !lowStockOnly || i.currentStock <= i.minStockAlert;
-    return matchSearch && matchCat && matchSize && matchLow;
+    return matchSearch && matchSize && matchLow;
   });
 
   function notify(msg: string) {
@@ -306,22 +302,10 @@ export const ItemsPage: React.FC<ItemsPageProps> = ({
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search barcode (ALP260), item name, category..."
+            placeholder="Search barcode (ALP260) or item name..."
             className="w-full pl-9 pr-3 py-1.5 rounded-lg border border-slate-300 text-xs"
           />
         </div>
-        <select
-          value={categoryFilter}
-          onChange={(e) => setCategoryFilter(e.target.value)}
-          className="px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs font-medium bg-white"
-        >
-          <option value="ALL">All Categories</option>
-          {categories.map((c) => (
-            <option key={c} value={c}>
-              {c}
-            </option>
-          ))}
-        </select>
         <select
           value={sizeFilter}
           onChange={(e) => setSizeFilter(e.target.value)}
@@ -360,8 +344,6 @@ export const ItemsPage: React.FC<ItemsPageProps> = ({
                     <div className="text-sm font-bold text-slate-900 leading-snug">{item.name}</div>
                     <div className="text-xs text-slate-500 mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
                       <span className="font-mono font-semibold text-slate-700">{item.barcode}</span>
-                      <span aria-hidden="true">·</span>
-                      <span>{item.category}</span>
                       <span aria-hidden="true">·</span>
                       <span className="font-semibold text-slate-700 whitespace-nowrap">
                         Size {item.sizeRange}
@@ -455,7 +437,6 @@ export const ItemsPage: React.FC<ItemsPageProps> = ({
               <tr>
                 <th className="py-2.5 px-3">Barcode</th>
                 <th className="py-2.5 px-3">Item Name</th>
-                <th className="py-2.5 px-3">Category</th>
                 <th className="py-2.5 px-3">Size Range</th>
                 <th className="py-2.5 px-3 text-right">Retail (Disc)</th>
                 <th className="py-2.5 px-3 text-right">Wholesale</th>
@@ -467,7 +448,7 @@ export const ItemsPage: React.FC<ItemsPageProps> = ({
             <tbody className="divide-y divide-slate-100">
               {filtered.length === 0 ? (
                 <tr>
-                  <td colSpan={9} className="py-12 text-center text-slate-400">
+                  <td colSpan={8} className="py-12 text-center text-slate-400">
                     No matching garment items found.
                   </td>
                 </tr>
@@ -480,7 +461,6 @@ export const ItemsPage: React.FC<ItemsPageProps> = ({
                         {item.barcode}
                       </td>
                       <td className="py-2.5 px-3 font-bold text-slate-900">{item.name}</td>
-                      <td className="py-2.5 px-3 text-slate-600">{item.category}</td>
                       <td className="py-2.5 px-3 font-semibold text-slate-700 whitespace-nowrap">
                         {item.sizeRange}
                       </td>
@@ -599,7 +579,7 @@ export const ItemsPage: React.FC<ItemsPageProps> = ({
             )}
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
+              <div className="sm:col-span-2">
                 <label className="block text-xs font-semibold text-slate-600 mb-1">
                   Item Name *
                 </label>
@@ -652,16 +632,6 @@ export const ItemsPage: React.FC<ItemsPageProps> = ({
                 <p className="text-[10px] text-slate-400 mt-0.5">
                   Format: [2 random] + Purchase Price + [3 random] (unique per item)
                 </p>
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-600 mb-1">Category</label>
-                <input
-                  type="text"
-                  value={form.category}
-                  onChange={(e) => setForm({ ...form, category: e.target.value })}
-                  placeholder="e.g. NIGHTY, KURTI, KIDS WEAR"
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm uppercase"
-                />
               </div>
               <div>
                 <label className="block text-xs font-semibold text-slate-600 mb-1">Unit</label>

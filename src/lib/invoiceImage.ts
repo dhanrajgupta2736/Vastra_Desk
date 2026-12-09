@@ -230,7 +230,7 @@ export function renderInvoicePngDataUrl(
   const headerBlockH = headerTopH + headerMetaH;
   const tableHeaderH = 32;
   const tableRowsH = Math.max(1, sale.items.length) * rowH + 34; // items + total row
-  const bottomBlockH = 215;
+  const bottomBlockH = 228;
   const H = pad + headerBlockH + 14 + tableHeaderH + tableRowsH + 22 + bottomBlockH + pad;
 
   const canvas = document.createElement('canvas');
@@ -477,6 +477,24 @@ export function renderInvoicePngDataUrl(
   }
   if (sale.additionalCharges > 0) {
     amountRows.push({ label: 'Addl. Charges', value: `₹ ${formatReceiptNumber(sale.additionalCharges)}` });
+  }
+  const isExchSale = Boolean(
+    sale.isExchange || sale.exchangeOfInvoiceNo || sale.items.some((l) => l.qty < 0 || l.isReturnLine)
+  );
+  const rawNetBeforeRound = isExchSale
+    ? Math.max(
+        0,
+        Math.round(
+          (sale.items.reduce((sum, l) => sum + l.lineTotal, 0) + sale.additionalCharges) * 100
+        ) / 100
+      )
+    : Math.max(0, Math.round((sale.subtotal - totalDisc + sale.additionalCharges) * 100) / 100);
+  const roundOff = Math.round((sale.netTotal - rawNetBeforeRound) * 100) / 100;
+  if (Math.abs(roundOff) >= 0.005) {
+    amountRows.push({
+      label: 'Round Off',
+      value: `${roundOff > 0 ? '+' : '-'}₹ ${formatReceiptNumber(Math.abs(roundOff))}`,
+    });
   }
   amountRows.push(
     { label: 'Total', value: `₹ ${formatReceiptNumber(sale.netTotal)}`, bold: true },

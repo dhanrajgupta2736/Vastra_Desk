@@ -8,6 +8,7 @@ import {
   computeStockValuation,
   getDashboardPeriodOptions,
   resolvePriceForMode,
+  roundToNearest10,
   shouldTriggerWholesaleForParty,
 } from './calculations';
 import type { PosBillTab, PosCartLine } from '../types';
@@ -114,8 +115,64 @@ describe('POS Pricing & Garment Wholesale Calculations', () => {
     expect(summary.billDiscountAmount).toBe(50);
     expect(summary.additionalCharges).toBe(20);
     expect(summary.netTotal).toBe(670);
+    expect(summary.roundOff).toBe(0);
     expect(summary.changeToReturn).toBe(330);
     expect(summary.balanceDue).toBe(0);
+  });
+
+  it('rounds POS bill totals to the nearest 10s cleanly', () => {
+    expect(roundToNearest10(674)).toBe(670);
+    expect(roundToNearest10(675)).toBe(680);
+    expect(roundToNearest10(676)).toBe(680);
+    expect(roundToNearest10(0)).toBe(0);
+
+    const makeTab = (unitPrice: number, received: number): PosBillTab => ({
+      tabId: 'tab-r10',
+      label: '#9972',
+      saleDate: '2026-12-09T13:45',
+      customerQuery: '',
+      customerName: 'Walk-in Customer',
+      customerMobile: '',
+      pricingMode: 'RETAIL',
+      lines: [
+        {
+          uid: '1',
+          barcode: 'KUR674',
+          itemName: 'COTTON KURTI',
+          sizeRange: 'M-XXL',
+          qty: 1,
+          unit: 'PCS',
+          retailPrice: unitPrice,
+          retailDefaultDiscValue: 0,
+          retailDefaultDiscType: 'FLAT',
+          wholesalePrice: 0,
+          purchasePrice: 200,
+          customRateOverride: false,
+          customDiscountOverride: false,
+          unitPrice,
+          discountValue: 0,
+          discountType: 'FLAT',
+        },
+      ],
+      selectedLineUid: null,
+      billDiscountValue: 0,
+      billDiscountType: 'FLAT',
+      additionalCharges: 0,
+      paymentMode: 'CASH',
+      amountReceived: received,
+      paymentSplit: [],
+      remarks: '',
+    });
+
+    const down = computeBillSummary(makeTab(674, 700));
+    expect(down.netTotal).toBe(670);
+    expect(down.roundOff).toBe(-4);
+    expect(down.changeToReturn).toBe(30);
+
+    const up = computeBillSummary(makeTab(675, 680));
+    expect(up.netTotal).toBe(680);
+    expect(up.roundOff).toBe(5);
+    expect(up.balanceDue).toBe(0);
   });
 
   it('computes active stock valuation at purchase price', () => {

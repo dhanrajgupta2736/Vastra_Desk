@@ -18,6 +18,15 @@ export function roundRupee(val: number): number {
 }
 
 /**
+ * Rounds an amount to the nearest multiple of ₹10 (e.g. 674 -> 670, 675 -> 680).
+ */
+export function roundToNearest10(val: number): number {
+  if (!Number.isFinite(val) || val === 0) return 0;
+  const sign = val < 0 ? -1 : 1;
+  return sign * Math.round((Math.abs(val) + Number.EPSILON) / 10) * 10 || 0;
+}
+
+/**
  * Resolves the unit price and default discount for an item depending on RETAIL vs WHOLESALE mode.
  * Wholesale mode uses wholesalePrice directly with 0 default discount (unless manually overridden).
  */
@@ -95,6 +104,7 @@ export interface BillSummary {
   itemDiscountTotal: number;
   billDiscountAmount: number;
   additionalCharges: number;
+  roundOff: number;
   netTotal: number;
   balanceDue: number;
   changeToReturn: number;
@@ -136,7 +146,9 @@ export function computeBillSummary(bill: PosBillTab): BillSummary {
       : round2(Math.min(afterItemDisc, billDiscVal));
 
   const additionalCharges = Math.max(0, round2(Number(bill.additionalCharges) || 0));
-  const netTotal = roundRupee(Math.max(0, afterItemDisc - billDiscountAmount + additionalCharges));
+  const rawNetTotal = round2(Math.max(0, afterItemDisc - billDiscountAmount + additionalCharges));
+  const netTotal = roundToNearest10(rawNetTotal);
+  const roundOff = round2(netTotal - rawNetTotal);
 
   let received = Math.max(0, round2(Number(bill.amountReceived) || 0));
   if (bill.paymentMode === 'CREDIT') {
@@ -159,6 +171,7 @@ export function computeBillSummary(bill: PosBillTab): BillSummary {
     itemDiscountTotal,
     billDiscountAmount,
     additionalCharges,
+    roundOff,
     netTotal,
     balanceDue,
     changeToReturn,
